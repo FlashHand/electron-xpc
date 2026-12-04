@@ -18,8 +18,17 @@ const XPC_PEER_GONE = '__xpc_peer_gone__';
 const XPC_DIRECT_CHANNELS = new Set([XPC_PORT, XPC_ROUTE, XPC_PEER_GONE]);
 const XPC_RESERVED_PREFIX = '__xpc_';
 
-/** Only the main frame's preload takes part in direct ports; a subframe keeps going through main. */
-const isMainFrame = (process as any).isMainFrame !== false;
+/**
+ * Only the main frame's preload takes part in direct ports; a subframe keeps going through main. A sandboxed preload's
+ * `process` has no isMainFrame, so fall back to the window: a subframe's `top` is another window. Main checks the
+ * frame of every hello as well, so this only saves a subframe its listeners.
+ */
+const isMainFrame = ((): boolean => {
+  const flag = (process as any).isMainFrame;
+  if (typeof flag === 'boolean') return flag;
+  const top = (globalThis as any).top;
+  return top === undefined || top === null || top === globalThis;
+})();
 
 type XpcHandler = (payload: XpcPayload) => Promise<any>;
 
@@ -79,10 +88,11 @@ const handle = (handleName: string, handler: XpcHandler, options?: XpcHandleOpti
     console.error(`[xpcPreload] "${handleName}" is an internal channel and cannot be handled`);
     return;
   }
-  const direct = options?.direct === true;
+  let direct = options?.direct === true;
   if (direct && handleName.startsWith(XPC_RESERVED_PREFIX)) {
-    console.error(`[xpcPreload] "${handleName}" is reserved and cannot be registered direct`);
-    return;
+    // Same rule in every layer: registered, but not direct.
+    console.error(`[xpcPreload] "${handleName}" is reserved and cannot be registered direct; registered without direct`);
+    direct = false;
   }
   const directHere = direct && isMainFrame;
 
@@ -146,10 +156,10 @@ const send = (handleName: string, params?: any): Promise<any> => directClient.se
  * `{ direct: true }` (1.4.0): an openBroadcast stream reaches this subscription over a direct port.
  */
 const subscribe = (handleName: string, callback: (payload: XpcPayload) => void, options?: XpcHandleOptions): void => {
-  const direct = options?.direct === true;
+  let direct = options?.direct === true;
   if (direct && handleName.startsWith(XPC_RESERVED_PREFIX)) {
-    console.error(`[xpcPreload] "${handleName}" is reserved and cannot be subscribed direct`);
-    return;
+    console.error(`[xpcPreload] "${handleName}" is reserved and cannot be subscribed direct; subscribed without direct`);
+    direct = false;
   }
   // Overwrite is the intended semantics — it is what keeps a re-subscribing consumer from
   // accumulating listeners, which matters because there is deliberately no unsubscribe().

@@ -26,6 +26,14 @@ const MUTANTS = [
   { id: 'M12', what: 'a peer leaving drops every port, not only its own', in: CLIENT, from: 'this.ports.delete(peer);', to: 'this.ports.clear();', test: 'directScenarios' },
   { id: 'M13', what: 'a miss resolves null instead of re-sending through main', in: CLIENT, from: 'call.resolve(this.sendCounted(call.handleName, call.params));', to: 'call.resolve(null);', test: 'directPort' },
   { id: 'M14', what: 'an open stream ignores the "audience changed" hint', in: CLIENT, from: 'if (stream) void this.refresh(stream);', to: '', test: 'directBroadcast' },
+  // added after review 1 (docs/plan/reviews/xpc-012-1.md)
+  { id: 'M15', what: 'a utility never starts a direct port it receives', in: ['utilityProcess'], from: 'port.start?.();', to: '', test: 'directPort' },
+  { id: 'M16', what: 'a renderer crash does not end its session', in: ['main'], from: 'contents.on("render-process-gone", leave);', to: '', test: 'directPort' },
+  { id: 'M17', what: 'main\'s serve confirm is ignored: a late stop leaves the name unserved', in: CLIENT, from: 'if (this.declared.has(handleName)) this.serving.add(handleName);', to: '', test: 'directPort' },
+  { id: 'M18', what: 'the same owner registering again does not give routes back', in: ['main'], from: 'for (const holder of holders) this.postToPeer(holder, XPC_ROUTE, { handleName, peer: ownerKey });', to: '', test: 'directPort' },
+  { id: 'M19', what: 'a failed port hand-off leaves the other side holding its end', in: ['main'], from: 'if (sentB) this.postToPeer(b, XPC_PEER_GONE, { peer: a });', to: '', test: 'directPort' },
+  { id: 'M20', what: 'with direct off, stream control calls are counted as relayed', in: ['main'], from: 'return this.directEnabled ? this.streamControl(caller, handleName, params) : null;', to: 'this.relayed++; return this.directEnabled ? this.streamControl(caller, handleName, params) : null;', test: 'directPort' },
+  { id: 'M21', what: 'a sandboxed subframe counts as the main frame', in: ['preload'], from: 'return top === void 0 || top === null || top === globalThis;', to: 'return true;', test: 'directPort' },
 ];
 
 const only = new Set(process.argv.slice(2));

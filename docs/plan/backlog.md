@@ -82,6 +82,15 @@ Surfaced while building the xpc-005 harness.
 means adding `README_CN.md` to `files` — a packaging decision, deliberately not taken inside xpc-006,
 whose scope was docs content.
 
+### B11 — end a page's direct session when its main frame navigates to a page without the xpc preload
+
+Found in [xpc-012-1](reviews/xpc-012-1.md) (F5). A session ends on `destroyed`, `render-process-gone` or a new
+hello. A main frame that navigates to a page that never loads the xpc preload sends no hello, so its pair and peer
+entry stay until the window closes, and a direct call into it parks — the same as a 1.3.1 call through main to a
+handler that navigated away. Ending the session on `did-start-navigation` would also end it for navigations that are
+then cancelled (`will-navigate` prevented, downloads), after which the page never says hello again. Needs a decision
+on which navigation event is safe; not taken inside 1.4.0.
+
 ## Observations
 
 ### B6 — `xpcId` helper duplicated three times

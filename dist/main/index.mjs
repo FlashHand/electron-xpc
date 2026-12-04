@@ -351,8 +351,8 @@ var XpcCenter = class {
    * entry point cannot silently default to `main`.
    */
   async execAs(caller, handleName, params) {
-    if (this.directEnabled && (handleName === XPC_OPEN_BROADCAST || handleName === XPC_CLOSE_BROADCAST)) {
-      return this.streamControl(caller, handleName, params);
+    if (handleName === XPC_OPEN_BROADCAST || handleName === XPC_CLOSE_BROADCAST) {
+      return this.directEnabled ? this.streamControl(caller, handleName, params) : null;
     }
     this.relayed++;
     const entry = this.registry.get(handleName);
@@ -551,6 +551,10 @@ var XpcCenter = class {
     }
     if (direct && ownerKey !== null) {
       this.directNames.set(handleName, ownerKey);
+      this.postToPeer(ownerKey, XPC_ROUTE, { handleName, peer: null, serve: true });
+      if (keepRoutes && holders) {
+        for (const holder of holders) this.postToPeer(holder, XPC_ROUTE, { handleName, peer: ownerKey });
+      }
     } else {
       this.directNames.delete(handleName);
     }

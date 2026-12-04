@@ -283,7 +283,7 @@ stream.close();
 |---|---|
 | first call | goes through main, as before; main hands both processes one port and tells the caller the route |
 | later calls | direct, unless a call to that name is still pending through main (order is kept) |
-| owner changes (second `handle()` anywhere, `xpcMain.handle()`) | routes are withdrawn; a call already on its way gets a miss and is re-sent through main — it runs once |
+| owner changes (second `handle()` anywhere, `xpcMain.handle()`) | routes are withdrawn; a direct call already on its way runs once: on the old owner if it arrives before main's notice, otherwise it gets a miss and is re-sent to the new owner through main |
 | owner exits, window closes or reloads | its partners close the port; pending direct calls return `null` |
 | not found, handler throws | `null`, same as through main |
 | main-process handlers, `getXpcCaller()` | never direct; unchanged |

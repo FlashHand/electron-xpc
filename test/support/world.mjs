@@ -55,13 +55,21 @@ export const until = async (check, ms, label) => {
   }
 };
 
-const loadFresh = (file, electron, { isMainFrame } = {}) => {
+const loadFresh = (file, electron, { isMainFrame, sandboxed = false } = {}) => {
   const resolved = require.resolve(file);
   delete require.cache[resolved];
   const originalLoad = Module._load;
   const hadFlag = Object.prototype.hasOwnProperty.call(process, 'isMainFrame');
   const previousFlag = process.isMainFrame;
-  if (isMainFrame === false) process.isMainFrame = false;
+  const hadTop = Object.prototype.hasOwnProperty.call(globalThis, 'top');
+  const previousTop = globalThis.top;
+  if (sandboxed) {
+    // A sandboxed preload's process has no isMainFrame; only the window tells the frames apart.
+    delete process.isMainFrame;
+    globalThis.top = isMainFrame === false ? { another: 'window' } : globalThis;
+  } else if (isMainFrame === false) {
+    process.isMainFrame = false;
+  }
   Module._load = function (request, parent, isMain) {
     if (request === 'electron') return electron;
     return originalLoad.call(this, request, parent, isMain);
@@ -72,6 +80,8 @@ const loadFresh = (file, electron, { isMainFrame } = {}) => {
     Module._load = originalLoad;
     if (hadFlag) process.isMainFrame = previousFlag;
     else delete process.isMainFrame;
+    if (hadTop) globalThis.top = previousTop;
+    else delete globalThis.top;
     delete require.cache[resolved];
   }
 };
@@ -82,25 +92,32 @@ export const createWorld = ({ direct, dropHello = false, log = null, mainDist = 
     if (log) log.push(entry);
   };
 
-  /** Electron's MessagePortMain over a real node port. The raw port is attached only when this side listens. */
+  /**
+   * Electron's MessagePortMain over a real node port. The raw port is attached only when this side listens, and, as in
+   * Electron, nothing is delivered until start() — a missing start() leaves messages queued.
+   */
   class MainPort extends EventEmitter {
     constructor(raw, label) {
       super();
       this.raw = raw;
       this.label = label;
       this.attached = false;
+      this.started = false;
+      this.queued = [];
       rawPorts.add(raw);
     }
     on(event, listener) {
       if (event === 'message' && !this.attached) {
         this.attached = true;
         this.raw.on('message', (value) => {
+          let message;
           if (value && value[ENVELOPE] === 1) {
-            const ports = value.ports.map((port) => new MainPort(port, null));
-            this.emit('message', { data: value.data, ports });
+            message = { data: value.data, ports: value.ports.map((port) => new MainPort(port, null)) };
           } else {
-            this.emit('message', { data: value, ports: [] });
+            message = { data: value, ports: [] };
           }
+          if (this.started) this.emit('message', message);
+          else this.queued.push(message);
         });
       }
       return super.on(event, listener);
@@ -112,7 +129,11 @@ export const createWorld = ({ direct, dropHello = false, log = null, mainDist = 
       if (raws.length === 0) this.raw.postMessage(data);
       else this.raw.postMessage({ [ENVELOPE]: 1, data, ports: raws }, raws);
     }
-    start() {}
+    start() {
+      if (this.started) return;
+      this.started = true;
+      for (const message of this.queued.splice(0)) this.emit('message', message);
+    }
     close() {
       this.raw.close();
     }
@@ -168,7 +189,7 @@ export const createWorld = ({ direct, dropHello = false, log = null, mainDist = 
   const pages = [];
 
   /** One BrowserWindow: a webContents whose main-frame preload can be reloaded. */
-  const createPage = ({ isMainFrame = true, hello = !dropHello, dist = DIST } = {}) => {
+  const createPage = ({ isMainFrame = true, hello = !dropHello, dist = DIST, sandboxed = false } = {}) => {
     const id = nextContentsId++;
     const contents = new EventEmitter();
     contents.id = id;
@@ -194,6 +215,7 @@ export const createWorld = ({ direct, dropHello = false, log = null, mainDist = 
     };
     contents.postMessage = (channel, message, transfer = []) => {
       if (contents.destroyed) return;
+      if (page.failPorts) throw new Error('postMessage failed (test)');
       record({ via: `main→r${id}`, channel, data: structuredClone(message), ports: transfer.length });
       const copy = structuredClone(message);
       // A DOM MessagePort in the page: the raw node port (supports onmessage).
@@ -253,7 +275,7 @@ export const createWorld = ({ direct, dropHello = false, log = null, mainDist = 
       page.instance = loadFresh(
         path.join(dist, 'preload/index.js'),
         { ipcRenderer, contextBridge: { exposeInMainWorld: () => undefined } },
-        { isMainFrame: page.isMainFrame }
+        { isMainFrame: page.isMainFrame, sandboxed }
       );
     };
 
@@ -270,6 +292,12 @@ export const createWorld = ({ direct, dropHello = false, log = null, mainDist = 
       page.renderer = null;
       contents.destroyed = true;
       contents.emit('destroyed');
+    };
+    /** The renderer process crashes: its JS world ends, the webContents stays. */
+    page.crash = () => {
+      page.renderer?.removeAllListeners();
+      page.renderer = null;
+      contents.emit('render-process-gone', {}, { reason: 'crashed' });
     };
     /** Hold deliveries on a channel to this page until release(). */
     page.hold = (channel) => {

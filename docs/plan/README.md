@@ -7,11 +7,11 @@ Feature: [../features/direct-port.md](../features/direct-port.md) · design
 
 | Task | Scope | Requirement | depends-on | Status |
 |---|---|---|---|---|
-| [xpc-008](tasks/xpc-008.md) | main: sessions, pairs, routes, leave, switch, stats | R2 R5–R7 R9 R10 | — | in-progress |
-| [xpc-009](tasks/xpc-009.md) | preload direct client | R1 R3–R5 | xpc-008 | in-progress |
-| [xpc-010](tasks/xpc-010.md) | utility direct client, B1 | R1 R11 | xpc-009 | in-progress |
-| [xpc-011](tasks/xpc-011.md) | `openBroadcast`, direct subscribe | R8 | xpc-010 | in-progress |
-| [xpc-012](tasks/xpc-012.md) | tests, harness, READMEs, 1.4.0 | Acceptance | xpc-011 | in-progress |
+| [xpc-008](tasks/xpc-008.md) | main: sessions, pairs, routes, leave, switch, stats | R2 R5–R7 R9 R10 | — | done · [review](reviews/xpc-012-1.md) |
+| [xpc-009](tasks/xpc-009.md) | preload direct client | R1 R3–R5 | xpc-008 | done · [review](reviews/xpc-012-1.md) |
+| [xpc-010](tasks/xpc-010.md) | utility direct client, B1 | R1 R11 | xpc-009 | done · [review](reviews/xpc-012-1.md) |
+| [xpc-011](tasks/xpc-011.md) | `openBroadcast`, direct subscribe | R8 | xpc-010 | done · [review](reviews/xpc-012-1.md) |
+| [xpc-012](tasks/xpc-012.md) | tests, harness, READMEs, 1.4.0 | Acceptance | xpc-011 | done · [review](reviews/xpc-012-1.md) |
 
 The five tasks change one control plane and share one test world, so they are developed in order on
 `main` and verified together by one independent read-only review. Not done by the agent: the Electron

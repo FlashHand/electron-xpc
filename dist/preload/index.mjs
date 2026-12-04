@@ -15,6 +15,8 @@ var XpcDirectClient = class {
     this.routes = /* @__PURE__ */ new Map();
     /** names this process serves over direct ports */
     this.serving = /* @__PURE__ */ new Set();
+    /** names whose latest local registration asked for direct; main's confirm re-enables serving only for these */
+    this.declared = /* @__PURE__ */ new Set();
     /** call id → direct call waiting for its result */
     this.pending = /* @__PURE__ */ new Map();
     /** peer key → ids of the direct calls waiting on it */
@@ -30,8 +32,10 @@ var XpcDirectClient = class {
     this.routes.delete(handleName);
     if (direct) {
       this.serving.add(handleName);
+      this.declared.add(handleName);
     } else {
       this.serving.delete(handleName);
+      this.declared.delete(handleName);
     }
   }
   /** send(): direct when the route, the port and no pending call through main allow it; through main otherwise. */
@@ -65,10 +69,18 @@ var XpcDirectClient = class {
     this.host.bindPort(port, (data) => this.onPortData(peer, port, data));
     for (const waiter of [...this.portWaiters]) waiter();
   }
-  /** `__xpc_route__`: a route, a withdrawal (also: stop serving), or an open stream's audience changed. */
+  /**
+   * `__xpc_route__`: a route, a withdrawal (also: stop serving), main confirming this process as the direct owner
+   * (`serve: true`), or an open stream's audience changed. A confirm follows any stop main sent earlier on the same
+   * FIFO link, so a stop that raced a re-registration cannot leave the name unserved.
+   */
   onRoute(message) {
     const handleName = message?.handleName;
     if (typeof handleName !== "string") return;
+    if (message.serve === true) {
+      if (this.declared.has(handleName)) this.serving.add(handleName);
+      return;
+    }
     if (message.broadcast === true) {
       const stream = this.streams.get(handleName);
       if (stream) void this.refresh(stream);
@@ -342,7 +354,12 @@ var XPC_ROUTE = "__xpc_route__";
 var XPC_PEER_GONE = "__xpc_peer_gone__";
 var XPC_DIRECT_CHANNELS = /* @__PURE__ */ new Set([XPC_PORT, XPC_ROUTE, XPC_PEER_GONE]);
 var XPC_RESERVED_PREFIX = "__xpc_";
-var isMainFrame = process.isMainFrame !== false;
+var isMainFrame = (() => {
+  const flag = process.isMainFrame;
+  if (typeof flag === "boolean") return flag;
+  const top = globalThis.top;
+  return top === void 0 || top === null || top === globalThis;
+})();
 var xpcHandlers = /* @__PURE__ */ new Map();
 var xpcSubscribers = /* @__PURE__ */ new Map();
 var broadcastDispatchListenerSetup = false;
@@ -379,10 +396,10 @@ var handle = (handleName, handler, options) => {
     console.error(`[xpcPreload] "${handleName}" is an internal channel and cannot be handled`);
     return;
   }
-  const direct = options?.direct === true;
+  let direct = options?.direct === true;
   if (direct && handleName.startsWith(XPC_RESERVED_PREFIX)) {
-    console.error(`[xpcPreload] "${handleName}" is reserved and cannot be registered direct`);
-    return;
+    console.error(`[xpcPreload] "${handleName}" is reserved and cannot be registered direct; registered without direct`);
+    direct = false;
   }
   const directHere = direct && isMainFrame;
   if (xpcHandlers.has(handleName)) {
@@ -420,10 +437,10 @@ var removeHandle = (handleName) => {
 };
 var send = (handleName, params) => directClient.send(handleName, params);
 var subscribe = (handleName, callback, options) => {
-  const direct = options?.direct === true;
+  let direct = options?.direct === true;
   if (direct && handleName.startsWith(XPC_RESERVED_PREFIX)) {
-    console.error(`[xpcPreload] "${handleName}" is reserved and cannot be subscribed direct`);
-    return;
+    console.error(`[xpcPreload] "${handleName}" is reserved and cannot be subscribed direct; subscribed without direct`);
+    direct = false;
   }
   if (xpcSubscribers.has(handleName)) {
     console.warn(

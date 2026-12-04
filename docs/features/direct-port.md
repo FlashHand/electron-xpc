@@ -19,9 +19,9 @@ change (`send` / emitter).
 | R1 | Opt in: `handle(name, fn, { direct: true })`, `subscribe(name, cb, { direct: true })` in preload/renderer and utility; class handlers `super({ direct: true })` (`XpcPreloadHandler`, `XpcRendererHandler`, `XpcUtilityProcessHandler`). |
 | R2 | The first call goes through main as in 1.3.1. While forwarding it, main creates **one** port for the (caller, owner) pair if none exists (preload: `webContents.postMessage`, utility: over its existing port with `postMessage(msg, [port])`) and pushes `__xpc_route__ { handleName, peer }` to the caller. Later calls go direct. |
 | R3 | A caller goes direct only when it has a route for the name, holds the port to that peer, and has **no** call to that name still pending through main. |
-| R4 | The owner answers a direct call with `{ id, ret }`, or `{ id, miss: true }` without running anything when it no longer serves the name direct (overwritten, removed, ownership moved). On a miss the caller drops the route and re-sends the same call through main: it runs exactly once. |
+| R4 | The owner answers a direct call with `{ id, ret }`, or `{ id, miss: true }` without running anything when it no longer serves the name direct (overwritten, removed, ownership moved). On a miss the caller drops the route and re-sends the same call through main: it runs exactly once. A direct call that reaches the old owner **before** main's stop notice still runs there, once (no synchronous step exists between main and the old owner). Main confirms a direct owner with `{ handleName, peer: null, serve: true }` after every registration, so a stop that raced the owner registering again cannot leave the name unserved; the same owner registering again hands the route back to callers that lost it after a miss. |
 | R5 | Not found, peer gone, handler throws → `null`, direct and through main alike. A pending direct call whose peer leaves resolves `null`. |
-| R6 | Peer leaves (utility exit / kill, renderer destroyed or crashed, new preload session = reload or navigation): main sends `__xpc_peer_gone__ { peer }` to every process paired with it and forgets its pairs, routes, direct names and direct subscriptions. The receiver closes the port, drops routes to that peer and settles its pending calls with `null`. |
+| R6 | Peer leaves (utility exit / kill, renderer destroyed or crashed, new preload session = reload, or navigation to a page that loads the xpc preload): main sends `__xpc_peer_gone__ { peer }` to every process paired with it and forgets its pairs, routes, direct names and direct subscriptions. The receiver closes the port, drops routes to that peer and settles its pending calls with `null`. |
 | R7 | Overwrite: a later registration of a name (any layer, including `xpcMain.handle`) withdraws every route to the old owner (`__xpc_route__ { handleName, peer: null }` to holders) and tells the old direct owner to stop serving it (same message). |
 | R8 | `openBroadcast(name)` (utility and preload/renderer) resolves `{ send, close }` after the ports to the current direct subscribers have arrived. `send` posts to direct subscribers over their ports and to everyone else through main, each subscriber exactly once. |
 | R9 | `xpcCenter.getStats()` → `{ direct, relayed, relayedBroadcasts, ports, routes, peers, directNames }`; `xpcRenderer.getStats()` / `xpcUtilityProcess.getStats()` → `{ ports, routes, pending, viaMainPending, streams }`. |
@@ -81,6 +81,7 @@ round trip.
 | one caller → one owner, direct | port FIFO; the owner handles messages in arrival order |
 | a stream to one subscriber | the stream starts sending to a subscriber directly only after a round trip through main (`__xpc_open_broadcast__`), so the messages it sent through main earlier have already been dispatched |
 | miss | the re-sent call goes through main and may overtake other direct calls already in flight |
+| overwrite in flight | a direct call sent before the caller's route was withdrawn runs on the old owner if it arrives before main's stop notice, on the new owner (through main) after it — once either way |
 
 ## Acceptance
 
@@ -98,3 +99,4 @@ round trip.
 - `removeHandle()` releasing main's registry (backlog B2) — a direct caller to a removed handler gets a miss and
   falls back to main, which behaves as 1.3.1.
 - Per-call timeouts (B4).
+- Ending a session when the main frame navigates to a page **without** the xpc preload (backlog B11).

@@ -97,10 +97,11 @@ class XpcUtilityProcess implements XpcUtilityProcessApi {
    * `{ direct: true }` (1.4.0): later calls from other processes arrive over a direct port.
    */
   handle(handleName: string, handler: XpcHandler, options?: XpcHandleOptions): void {
-    const direct = options?.direct === true;
+    let direct = options?.direct === true;
     if (direct && handleName.startsWith(XPC_RESERVED_PREFIX)) {
-      console.error(`[xpcUtilityProcess] "${handleName}" is reserved and cannot be registered direct`);
-      return;
+      // Same rule in every layer: registered, but not direct.
+      console.error(`[xpcUtilityProcess] "${handleName}" is reserved and cannot be registered direct; registered without direct`);
+      direct = false;
     }
     if (!this.port) {
       // Queue handler registration until port is initialized
@@ -145,10 +146,10 @@ class XpcUtilityProcess implements XpcUtilityProcessApi {
    * `{ direct: true }` (1.4.0): an openBroadcast stream reaches this subscription over a direct port.
    */
   subscribe(handleName: string, callback: (payload: XpcPayload) => void, options?: XpcHandleOptions): void {
-    const direct = options?.direct === true;
+    let direct = options?.direct === true;
     if (direct && handleName.startsWith(XPC_RESERVED_PREFIX)) {
-      console.error(`[xpcUtilityProcess] "${handleName}" is reserved and cannot be subscribed direct`);
-      return;
+      console.error(`[xpcUtilityProcess] "${handleName}" is reserved and cannot be subscribed direct; subscribed without direct`);
+      direct = false;
     }
     if (!this.port) {
       this.pendingSubscribers.push({ handleName, callback, direct });

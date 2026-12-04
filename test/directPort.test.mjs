@@ -171,13 +171,15 @@ test('preload: the internal channels cannot be handled or removed; __xpc_ names 
   await settle();
   assert.equal(stats(world).directNames, 0);
   assert.ok(errors.length >= DIRECT_CHANNELS.length * 2 + 3, `refusals were logged (${errors.length})`);
+  // Registered without direct, in every layer: still callable through main.
+  assert.equal(await within(page.xpc.send('__xpc_mine__'), T, 'reserved name, not direct'), 'x');
   // The internal channels still work: a direct call goes through.
   utility.xpc.handle('u/x', async () => 'ok', { direct: true });
   await settle();
   await within(page.xpc.send('u/x'), T, 'first');
   await settle();
   assert.equal(await within(page.xpc.send('u/x'), T, 'direct'), 'ok');
-  assert.equal(stats(world).relayed, 1);
+  assert.equal(stats(world).relayed, 2, 'the reserved-name call and the first call went through main');
 });
 
 test('utility: no new listener on the link to main; every direct port has exactly 1 listener', async (t) => {
@@ -494,4 +496,111 @@ test('a late peer_gone for a reloaded page never closes the new page\'s port', a
   owner.xpc.direct.onPeerGone(currentKey.replace(/#.*/, '#stale-session'));
   assert.equal(owner.xpc.getStats().ports, 1);
   assert.equal(await within(page.xpc.send('o/x'), T, 'still direct'), 'ok');
+});
+
+// ── review 1 (docs/plan/reviews/xpc-012-1.md) ──
+
+test('a stop that races the owner registering again does not leave the name unserved', async (t) => {
+  const world = open(t);
+  const owner = world.createPage();
+  const caller = world.createUtility();
+  const other = world.createUtility();
+  owner.xpc.handle('n/x', async () => 'owner', { direct: true });
+  await settle();
+  await within(caller.xpc.send('n/x'), T, 'first');
+  owner.hold('__xpc_route__'); // main's stop to the owner is late
+  other.xpc.handle('n/x', async () => 'other', { direct: true });
+  await settle();
+  owner.xpc.handle('n/x', async () => 'owner', { direct: true }); // takes the name back before the stop arrives
+  await settle();
+  owner.release('__xpc_route__'); // stop, then main's confirm, in that order
+  await settle();
+  assert.equal(await within(caller.xpc.send('n/x'), T, 'through main again'), 'owner');
+  await settle();
+  const relayed = stats(world).relayed;
+  for (let i = 0; i < 3; i++) assert.equal(await within(caller.xpc.send('n/x'), T, 'direct'), 'owner');
+  assert.equal(stats(world).relayed, relayed, 'the owner serves the name directly again');
+});
+
+test('removeHandle, then handle again on the same owner: callers go direct again', async (t) => {
+  const { world, caller, oldOwner } = await overwriteWorld(t);
+  oldOwner.xpc.removeHandle('n/x');
+  assert.equal(await within(caller.xpc.send('n/x', 'gap'), T, 'removed'), null);
+  assert.equal(caller.xpc.getStats().routes, 0, 'the miss dropped the route');
+  oldOwner.xpc.handle('n/x', async ({ params }) => ({ by: 'again', params }), { direct: true });
+  await settle();
+  assert.equal(caller.xpc.getStats().routes, 1, 'main gave the route back');
+  const relayed = stats(world).relayed;
+  assert.deepEqual(await within(caller.xpc.send('n/x', 1), T, 'direct'), { by: 'again', params: 1 });
+  assert.equal(stats(world).relayed, relayed);
+});
+
+test('the owner page crashes mid-call: the direct call returns null, its pair is gone', async (t) => {
+  const world = open(t);
+  const caller = world.createUtility();
+  const owner = world.createPage();
+  const never = gate();
+  owner.xpc.handle('hang', async ({ params }) => (params === 0 ? 0 : never.promise), { direct: true });
+  await settle();
+  await within(caller.xpc.send('hang', 0), T, 'first');
+  await settle();
+  const call = caller.xpc.send('hang', 1);
+  await settle();
+  owner.crash();
+  assert.equal(await within(call, T, 'settled by crash'), null);
+  await settle();
+  assert.equal(caller.xpc.getStats().ports, 0);
+  assert.equal(stats(world).ports, 0);
+  assert.equal(stats(world).peers, 1);
+});
+
+test('one side cannot take its port: no pair is kept, the other side closes its end, calls stay correct', async (t) => {
+  const world = open(t);
+  const caller = world.createPage();
+  caller.failPorts = true;
+  const owner = world.createUtility();
+  owner.xpc.handle('o/x', async ({ params }) => params, { direct: true });
+  await settle();
+  for (let i = 0; i < 3; i++) {
+    assert.equal(await within(caller.xpc.send('o/x', i), T, `call ${i}`), i);
+    await settle();
+  }
+  assert.equal(stats(world).ports, 0);
+  assert.equal(stats(world).routes, 0);
+  assert.equal(owner.xpc.getStats().ports, 0, 'the side that got its end was told to close it');
+  assert.equal(stats(world).relayed, 3, 'every call went through main');
+});
+
+test('sandboxed preloads: a subframe without process.isMainFrame stays out, a main frame takes part', async (t) => {
+  const world = open(t);
+  const sub = world.createPage({ isMainFrame: false, sandboxed: true });
+  const page = world.createPage({ sandboxed: true });
+  const utility = world.createUtility();
+  utility.xpc.handle('u/x', async ({ params }) => params, { direct: true });
+  await settle();
+  for (const channel of DIRECT_CHANNELS) {
+    assert.equal(sub.ipc.listenerCount(channel), 0, `${channel} in a sandboxed subframe`);
+    assert.equal(page.ipc.listenerCount(channel), 1, `${channel} in a sandboxed main frame`);
+  }
+  await within(page.xpc.send('u/x', 1), T, 'first');
+  await settle();
+  const relayed = stats(world).relayed;
+  assert.equal(await within(page.xpc.send('u/x', 2), T, 'direct'), 2);
+  assert.equal(stats(world).relayed, relayed);
+});
+
+test('direct ports off: openBroadcast falls back without counting its control calls in relayed', async (t) => {
+  const world = open(t, { direct: false });
+  const sender = world.createUtility();
+  const page = world.createPage();
+  const got = [];
+  page.xpc.subscribe('off/stream', ({ params }) => got.push(params), { direct: true });
+  await settle();
+  const stream = await within(sender.xpc.openBroadcast('off/stream'), T, 'open');
+  for (let i = 1; i <= 5; i++) stream.send(i);
+  stream.close();
+  await until(() => got.length === 5, T, 'delivery');
+  assert.deepEqual(got, [1, 2, 3, 4, 5]);
+  assert.equal(stats(world).relayed, 0);
+  assert.equal(stats(world).relayedBroadcasts, 5);
 });

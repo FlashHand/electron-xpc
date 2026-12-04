@@ -251,8 +251,9 @@ class XpcCenter {
    * entry point cannot silently default to `main`.
    */
   async execAs(caller: XpcCaller, handleName: string, params?: any): Promise<any> {
-    if (this.directEnabled && (handleName === XPC_OPEN_BROADCAST || handleName === XPC_CLOSE_BROADCAST)) {
-      return this.streamControl(caller, handleName, params);
+    if (handleName === XPC_OPEN_BROADCAST || handleName === XPC_CLOSE_BROADCAST) {
+      // Not counted in relayed. With direct ports off there are no streams: answer null, the stream falls back.
+      return this.directEnabled ? this.streamControl(caller, handleName, params) : null;
     }
     this.relayed++;
 
@@ -505,6 +506,13 @@ class XpcCenter {
     }
     if (direct && ownerKey !== null) {
       this.directNames.set(handleName, ownerKey);
+      // After any stop sent to this owner earlier (same FIFO link): serve it again.
+      this.postToPeer(ownerKey, XPC_ROUTE, { handleName, peer: null, serve: true });
+      // The same owner registering again (e.g. removeHandle, then handle): a holder that dropped its route after a
+      // miss gets it back. Idempotent for holders that still have it.
+      if (keepRoutes && holders) {
+        for (const holder of holders) this.postToPeer(holder, XPC_ROUTE, { handleName, peer: ownerKey });
+      }
     } else {
       this.directNames.delete(handleName);
     }

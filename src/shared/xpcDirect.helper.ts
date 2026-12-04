@@ -60,6 +60,8 @@ export class XpcDirectClient {
   private routes = new Map<string, string>();
   /** names this process serves over direct ports */
   private serving = new Set<string>();
+  /** names whose latest local registration asked for direct; main's confirm re-enables serving only for these */
+  private declared = new Set<string>();
   /** call id → direct call waiting for its result */
   private pending = new Map<string, PendingCall>();
   /** peer key → ids of the direct calls waiting on it */
@@ -78,8 +80,10 @@ export class XpcDirectClient {
     this.routes.delete(handleName);
     if (direct) {
       this.serving.add(handleName);
+      this.declared.add(handleName);
     } else {
       this.serving.delete(handleName);
+      this.declared.delete(handleName);
     }
   }
 
@@ -119,10 +123,18 @@ export class XpcDirectClient {
     for (const waiter of [...this.portWaiters]) waiter();
   }
 
-  /** `__xpc_route__`: a route, a withdrawal (also: stop serving), or an open stream's audience changed. */
+  /**
+   * `__xpc_route__`: a route, a withdrawal (also: stop serving), main confirming this process as the direct owner
+   * (`serve: true`), or an open stream's audience changed. A confirm follows any stop main sent earlier on the same
+   * FIFO link, so a stop that raced a re-registration cannot leave the name unserved.
+   */
   onRoute(message: any): void {
     const handleName = message?.handleName;
     if (typeof handleName !== 'string') return;
+    if (message.serve === true) {
+      if (this.declared.has(handleName)) this.serving.add(handleName);
+      return;
+    }
     if (message.broadcast === true) {
       const stream = this.streams.get(handleName);
       if (stream) void this.refresh(stream);
