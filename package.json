@@ -1,6 +1,6 @@
 {
   "name": "electron-xpc",
-  "version": "1.3.1",
+  "version": "1.4.0",
   "version_code": "261018214456",
   "description": "Type-safe cross-process communication for Electron (main ↔ preload ↔ renderer ↔ utility process)",
   "exports": {
@@ -52,11 +52,12 @@
     "build": "tsup",
     "dev": "tsup --watch",
     "typecheck": "tsc --noEmit",
-    "test:unit": "yarn build && node --test test/*.test.mjs",
+    "test:unit": "yarn build && for f in test/*.test.mjs; do node --test --test-isolation=none --test-timeout=60000 --test-force-exit \"$f\" || exit 1; done",
     "test:app": "yarn build && electron test/main.js",
     "test:auto": "yarn build && electron test/main.js --auto",
     "prepublishOnly": "yarn build",
-    "publish:npm": "npm publish --registry=https://registry.npmjs.org/"
+    "publish:npm": "npm publish --registry=https://registry.npmjs.org/",
+    "test:mutants": "yarn build && node test/support/mutants.mjs"
   },
   "peerDependencies": {
     "@rig-lib/semaphore": ">=1.0.0",

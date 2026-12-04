@@ -16,6 +16,7 @@ Type-safe, async/await cross-process communication for Electron across four proc
 |---|---|
 | [features/utility-xpc-full-duplex.md](features/utility-xpc-full-duplex.md) | delivered in `1.2.0` |
 | [features/caller-context.md](features/caller-context.md) | implemented for `1.3.0`, published in `1.3.1` (1.3.0 never reached npm); T13 harness run pending |
+| [features/direct-port.md](features/direct-port.md) | implemented for `1.4.0` (xpc-008–012); T14–T17 harness run and npm publish pending (Ral) |
 
 ## Issues
 

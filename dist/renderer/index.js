@@ -33,7 +33,7 @@ var getHandlerMethodNames = (prototype) => {
 
 // src/renderer/xpcRenderer.handler.ts
 var XpcRendererHandler = class {
-  constructor() {
+  constructor(options) {
     const className = this.constructor.name;
     const methodNames = getHandlerMethodNames(Object.getPrototypeOf(this));
     for (const methodName of methodNames) {
@@ -46,7 +46,7 @@ var XpcRendererHandler = class {
           console.error("[XpcRendererHandler] error in", channel, error);
           return null;
         }
-      });
+      }, options);
     }
   }
 };

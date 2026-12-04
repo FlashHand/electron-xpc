@@ -1,8 +1,8 @@
-import { ipcMain, webContents, MessagePortMain } from 'electron';
+import { ipcMain, webContents, MessagePortMain, MessageChannelMain } from 'electron';
 import { XpcPayload } from '../shared/xpc.type';
 import { XpcTask } from './xpcTask.helper';
 import { generateXpcId } from './xpcId.helper';
-import { createRendererCaller, runWithXpcCaller, type XpcCaller } from './xpcCaller.helper';
+import { createRendererCaller, isMainFrameCaller, runWithXpcCaller, type XpcCaller } from './xpcCaller.helper';
 import { xpcMain } from './xpcMain.helper';
 import { randomUUID } from 'crypto';
 
@@ -12,6 +12,16 @@ const XPC_FINISH = '__xpc_finish__';
 const XPC_SUBSCRIBE = '__xpc_subscribe__';
 const XPC_BROADCAST = '__xpc_broadcast__';
 const XPC_BROADCAST_DISPATCH = '__xpc_broadcast_dispatch__';
+// 1.4.0 direct ports (docs/features/direct-port.md)
+const XPC_HELLO = '__xpc_hello__';
+const XPC_PORT = '__xpc_port__';
+const XPC_ROUTE = '__xpc_route__';
+const XPC_PEER_GONE = '__xpc_peer_gone__';
+/** Names main answers itself over the exec path, so an old main answers null and nothing on the wire changes. */
+const XPC_OPEN_BROADCAST = '__xpc_open_broadcast__';
+const XPC_CLOSE_BROADCAST = '__xpc_close_broadcast__';
+/** Internal names start with this; none of them can be registered direct. */
+const XPC_RESERVED_PREFIX = '__xpc_';
 
 interface RegistryEntry {
   type: 'main' | 'renderer' | 'port';
@@ -23,12 +33,36 @@ export interface SubscriberEntry {
   id: number | string; // 0 for main, webContentsId for renderer, port_id (uuid) for port
 }
 
+export interface XpcCenterOptions {
+  /** Direct ports between processes (1.4.0). Default true; false keeps every call on the 1.3.1 path. */
+  direct?: boolean;
+}
+
+export interface XpcCenterStats {
+  /** whether direct ports are enabled */
+  direct: boolean;
+  /** send() calls routed through main (control calls of openBroadcast excluded) */
+  relayed: number;
+  /** broadcasts fanned out by main */
+  relayedBroadcasts: number;
+  /** direct ports created and still alive, one per process pair */
+  ports: number;
+  /** routes pushed to callers and not withdrawn */
+  routes: number;
+  /** processes that said hello and can take part */
+  peers: number;
+  /** names registered direct */
+  directNames: number;
+}
+
 /**
  * XpcCenter: runs in the main process.
  * - Listens for __xpc_register__: renderer registers a handleName, center stores {handleName → webContentsId}
  * - Listens for __xpc_exec__ (ipcMain.handle): renderer invokes exec, center forwards to target renderer or utility process,
  *   blocks via semaphore until __xpc_finish__ is received, then returns result.
  * - Listens for __xpc_finish__: target renderer/utility finished execution, unblocks the pending task.
+ * - 1.4.0: pairs processes with a direct port for names registered `direct`, pushes routes, and tells the
+ *   partners of a process that leaves (docs/features/direct-port.md).
  */
 class XpcCenter {
   /** handleName → RegistryEntry */
@@ -44,8 +78,45 @@ class XpcCenter {
   /** main-process subscriber callbacks: handleName → callback */
   private mainSubscriberCallbacks = new Map<string, (payload: XpcPayload) => void>();
 
-  init(): void {
+  // ── direct ports (1.4.0). Peer keys: `r:<webContentsId>#<session>` and `u:<portId>`. ──
+  private directEnabled = true;
+  private relayed = 0;
+  private relayedBroadcasts = 0;
+  /** webContentsId → peer key of its main-frame preload's current session */
+  private rendererPeers = new Map<number, string>();
+  /** webContents ids whose destroyed / render-process-gone events are watched (once per webContents) */
+  private watchedContents = new Set<number>();
+  /** portIds of utility processes that said hello */
+  private utilityPeers = new Set<string>();
+  /** `a|b` (sorted peer keys) → [a, b]; one direct port per pair */
+  private pairs = new Map<string, [string, string]>();
+  /** handleName → owner peer key, for names whose current owner registered them direct */
+  private directNames = new Map<string, string>();
+  /** handleName → peer keys holding a route to its owner */
+  private routeHolders = new Map<string, Set<string>>();
+  /** handleName → peer keys subscribed direct */
+  private directSubs = new Map<string, Set<string>>();
+  /** handleName → peer keys with an open broadcast stream */
+  private streamSenders = new Map<string, Set<string>>();
+
+  init(options?: XpcCenterOptions): void {
+    this.directEnabled = options?.direct !== false;
     this.setupListeners();
+  }
+
+  /** Counters and table sizes, for checking that direct traffic no longer passes through main. */
+  getStats(): XpcCenterStats {
+    let routes = 0;
+    for (const holders of this.routeHolders.values()) routes += holders.size;
+    return {
+      direct: this.directEnabled,
+      relayed: this.relayed,
+      relayedBroadcasts: this.relayedBroadcasts,
+      ports: this.pairs.size,
+      routes,
+      peers: this.rendererPeers.size + this.utilityPeers.size,
+      directNames: this.directNames.size,
+    };
   }
 
   /**
@@ -53,6 +124,8 @@ class XpcCenter {
    */
   registerMainHandler(handleName: string): void {
     this.registry.set(handleName, { type: 'main', id: 0 });
+    // Main handlers never go direct; taking a name over withdraws the old owner's routes.
+    this.claim(handleName, null, false);
   }
 
   /**
@@ -85,9 +158,24 @@ class XpcCenter {
    *
    * @param handleName - The handler name
    * @param portId - The port_id returned by registerPort()
+   * @param direct - the registration asked for direct ports (1.4.0)
    */
-  registerPortHandler(handleName: string, portId: string): void {
+  registerPortHandler(handleName: string, portId: string, direct = false): void {
     this.registry.set(handleName, { type: 'port', id: portId });
+    const key = this.utilityPeers.has(portId) ? utilityKey(portId) : null;
+    this.claim(handleName, key, direct && key !== null);
+  }
+
+  /** A utility process said hello: it supports direct ports. Called by createUtilityProcess() only. */
+  helloPort(portId: string): void {
+    if (!this.directEnabled || !this.port2Map.has(portId)) return;
+    this.utilityPeers.add(portId);
+  }
+
+  /** A utility process subscribed; `direct` marks it reachable over a direct port. */
+  subscribePort(handleName: string, portId: string, direct = false): void {
+    this.addSubscriber(handleName, { type: 'port', id: portId });
+    this.noteSubscriber(handleName, this.utilityPeers.has(portId) ? utilityKey(portId) : null, direct);
   }
 
   /**
@@ -129,6 +217,11 @@ class XpcCenter {
         task.unblock();
       }
     }
+
+    // Its direct partners close their ports and settle their direct calls with null.
+    if (this.utilityPeers.delete(portId)) {
+      this.peerLeft(utilityKey(portId));
+    }
   }
 
   /**
@@ -158,6 +251,11 @@ class XpcCenter {
    * entry point cannot silently default to `main`.
    */
   async execAs(caller: XpcCaller, handleName: string, params?: any): Promise<any> {
+    if (this.directEnabled && (handleName === XPC_OPEN_BROADCAST || handleName === XPC_CLOSE_BROADCAST)) {
+      return this.streamControl(caller, handleName, params);
+    }
+    this.relayed++;
+
     const entry = this.registry.get(handleName);
     if (entry == null) {
       return null;
@@ -190,6 +288,9 @@ class XpcCenter {
         return null;
       }
 
+      // Direct owner: hand the caller a port and a route before this call's result, so its next call can go direct.
+      this.offerRoute(caller, handleName, entry);
+
       // Create semaphore-blocked task
       const task = new XpcTask(payload);
       task.targetPortId = entry.id as string;
@@ -214,6 +315,8 @@ class XpcCenter {
     if (!target || target.isDestroyed() || target.isCrashed()) {
       return null;
     }
+
+    this.offerRoute(caller, handleName, entry);
 
     // Create semaphore-blocked task
     const task = new XpcTask(payload);
@@ -270,15 +373,19 @@ class XpcCenter {
       );
     }
     this.mainSubscriberCallbacks.set(handleName, callback);
+    this.noteSubscriber(handleName, null, false);
   }
 
   /**
    * Broadcast to all subscribers of a handleName, excluding the sender.
    * Fire-and-forget: does not wait for subscriber responses.
+   * `skip` (1.4.0): peer keys an openBroadcast stream already delivered to over direct ports.
    */
-  broadcast(handleName: string, params: any, sender: SubscriberEntry): void {
+  broadcast(handleName: string, params: any, sender: SubscriberEntry, skip?: string[]): void {
     const list = this.subscribers.get(handleName);
     if (!list || list.length === 0) return;
+    this.relayedBroadcasts++;
+    const skipped = Array.isArray(skip) && skip.length > 0 ? new Set(skip) : null;
 
     const payload: XpcPayload = {
       id: generateXpcId(),
@@ -289,6 +396,10 @@ class XpcCenter {
     for (const sub of list) {
       // Skip the sender
       if (sub.type === sender.type && sub.id === sender.id) continue;
+      if (skipped) {
+        const key = this.subscriberKeyOf(sub);
+        if (key !== undefined && skipped.has(key)) continue;
+      }
 
       if (sub.type === 'main') {
         const callback = this.mainSubscriberCallbacks.get(handleName);
@@ -314,12 +425,14 @@ class XpcCenter {
 
   private setupListeners(): void {
     // Renderer registers a handleName (overwrites previous registration for the same handleName)
-    ipcMain.on(XPC_REGISTER, (event, payload: { handleName: string }) => {
+    ipcMain.on(XPC_REGISTER, (event, payload: { handleName: string; direct?: boolean }) => {
       const existing = this.registry.get(payload.handleName);
       if (existing != null && !(existing.type === 'renderer' && existing.id === event.sender.id)) {
         console.log(`[xpcCenter] handler "${payload.handleName}" overwritten: ${existing.type}:${existing.id} → renderer:${event.sender.id}`);
       }
       this.registry.set(payload.handleName, { type: 'renderer', id: event.sender.id });
+      const key = this.rendererKeyOfEvent(event);
+      this.claim(payload.handleName, key, payload.direct === true && key !== null);
     });
 
     // Renderer invokes exec via IPC
@@ -338,15 +451,291 @@ class XpcCenter {
     });
 
     // Renderer subscribes to a handleName
-    ipcMain.on(XPC_SUBSCRIBE, (event, payload: { handleName: string }) => {
+    ipcMain.on(XPC_SUBSCRIBE, (event, payload: { handleName: string; direct?: boolean }) => {
       this.addSubscriber(payload.handleName, { type: 'renderer', id: event.sender.id });
+      this.noteSubscriber(payload.handleName, this.rendererKeyOfEvent(event), payload.direct === true);
     });
 
     // Renderer requests broadcast
-    ipcMain.on(XPC_BROADCAST, (event, payload: { handleName: string; params?: any }) => {
-      this.broadcast(payload.handleName, payload.params, { type: 'renderer', id: event.sender.id });
+    ipcMain.on(XPC_BROADCAST, (event, payload: { handleName: string; params?: any; skip?: string[] }) => {
+      this.broadcast(payload.handleName, payload.params, { type: 'renderer', id: event.sender.id }, payload.skip);
+    });
+
+    if (!this.directEnabled) return;
+
+    // A main-frame preload that supports direct ports. A new session from the same webContents is a reload or
+    // navigation: the previous page has left.
+    ipcMain.on(XPC_HELLO, (event, payload: { session?: string; direct?: number }) => {
+      if (!payload || payload.direct !== 1 || typeof payload.session !== 'string') return;
+      if (!isMainFrameEvent(event)) return;
+      const contents = event.sender;
+      const key = `r:${contents.id}#${payload.session}`;
+      const previous = this.rendererPeers.get(contents.id);
+      if (previous === key) return;
+      if (previous !== undefined) this.peerLeft(previous);
+      this.rendererPeers.set(contents.id, key);
+      this.watchContents(contents);
     });
   }
+
+  // ───────────────────────────── direct ports (1.4.0) ─────────────────────────────
+
+  /**
+   * Record a registration of `handleName` by `ownerKey` (null: main, a process without hello, or a subframe).
+   * Any new registration withdraws the routes to the old owner, unless the same owner re-registers direct; an old
+   * direct owner that lost the name is told to stop serving it, so a direct call still on its way gets a miss.
+   */
+  private claim(handleName: string, ownerKey: string | null, direct: boolean): void {
+    if (!this.directEnabled) return;
+    if (direct && handleName.startsWith(XPC_RESERVED_PREFIX)) {
+      console.error(`[xpcCenter] "${handleName}" is reserved and cannot be registered direct`);
+      direct = false;
+    }
+    const previous = this.directNames.get(handleName);
+    const keepRoutes = direct && ownerKey !== null && previous === ownerKey;
+    const holders = this.routeHolders.get(handleName);
+    if (holders && !keepRoutes) {
+      this.routeHolders.delete(handleName);
+      for (const holder of holders) {
+        if (holder !== ownerKey) this.postToPeer(holder, XPC_ROUTE, { handleName, peer: null });
+      }
+    }
+    if (previous !== undefined && previous !== ownerKey) {
+      this.postToPeer(previous, XPC_ROUTE, { handleName, peer: null });
+    }
+    if (direct && ownerKey !== null) {
+      this.directNames.set(handleName, ownerKey);
+    } else {
+      this.directNames.delete(handleName);
+    }
+  }
+
+  /** While forwarding a call to a direct owner, give the caller a port to it and a route for the name. */
+  private offerRoute(caller: XpcCaller, handleName: string, entry: RegistryEntry): void {
+    if (!this.directEnabled) return;
+    const owner = this.directNames.get(handleName);
+    if (owner === undefined || owner !== this.ownerKeyOf(entry)) return;
+    const callerKey = this.callerKeyOf(caller);
+    if (callerKey === undefined || callerKey === owner) return;
+    let holders = this.routeHolders.get(handleName);
+    if (holders?.has(callerKey)) return;
+    if (!this.ensurePair(callerKey, owner)) return;
+    if (!holders) {
+      holders = new Set();
+      this.routeHolders.set(handleName, holders);
+    }
+    holders.add(callerKey);
+    this.postToPeer(callerKey, XPC_ROUTE, { handleName, peer: owner });
+  }
+
+  /** One port per pair of processes. Both sides get their end before anything else is sent to them. */
+  private ensurePair(a: string, b: string): boolean {
+    const key = a < b ? `${a}|${b}` : `${b}|${a}`;
+    if (this.pairs.has(key)) return true;
+    if (!this.isReachable(a) || !this.isReachable(b)) return false;
+    const { port1, port2 } = new MessageChannelMain();
+    this.pairs.set(key, a < b ? [a, b] : [b, a]);
+    const sentA = this.postPortTo(a, b, port1);
+    const sentB = this.postPortTo(b, a, port2);
+    if (sentA && sentB) return true;
+    // One side could not take its end: undo, and tell the side that did.
+    this.pairs.delete(key);
+    if (sentA) this.postToPeer(a, XPC_PEER_GONE, { peer: b });
+    if (sentB) this.postToPeer(b, XPC_PEER_GONE, { peer: a });
+    try { port1.close(); } catch (_e) { /* transferred */ }
+    try { port2.close(); } catch (_e) { /* transferred */ }
+    return false;
+  }
+
+  /** A peer left: drop its pairs, routes, names, subscriptions and streams, and tell each partner. */
+  private peerLeft(key: string): void {
+    for (const [pairKey, [a, b]] of [...this.pairs.entries()]) {
+      if (a !== key && b !== key) continue;
+      this.pairs.delete(pairKey);
+      this.postToPeer(a === key ? b : a, XPC_PEER_GONE, { peer: key });
+    }
+    for (const [handleName, owner] of [...this.directNames.entries()]) {
+      if (owner !== key) continue;
+      // Every holder of these routes is paired with `key` and has just been told it left.
+      this.directNames.delete(handleName);
+      this.routeHolders.delete(handleName);
+    }
+    for (const table of [this.routeHolders, this.directSubs, this.streamSenders]) {
+      for (const [handleName, set] of [...table.entries()]) {
+        if (set.delete(key) && set.size === 0) table.delete(handleName);
+      }
+    }
+  }
+
+  /** Record a subscription; tell open streams of this name that their audience changed. */
+  private noteSubscriber(handleName: string, key: string | null, direct: boolean): void {
+    if (!this.directEnabled) return;
+    if (key !== null) {
+      let set = this.directSubs.get(handleName);
+      if (direct && !handleName.startsWith(XPC_RESERVED_PREFIX)) {
+        if (!set) {
+          set = new Set();
+          this.directSubs.set(handleName, set);
+        }
+        set.add(key);
+      } else if (set && set.delete(key) && set.size === 0) {
+        this.directSubs.delete(handleName);
+      }
+    }
+    const senders = this.streamSenders.get(handleName);
+    if (!senders) return;
+    for (const sender of senders) {
+      if (sender !== key) this.postToPeer(sender, XPC_ROUTE, { handleName, peer: null, broadcast: true });
+    }
+  }
+
+  /** `__xpc_open_broadcast__` / `__xpc_close_broadcast__` from a stream sender. */
+  private streamControl(caller: XpcCaller, handleName: string, params: any): any {
+    const name = params?.handleName;
+    const key = this.callerKeyOf(caller);
+    if (key === undefined || typeof name !== 'string') return null;
+    if (handleName === XPC_CLOSE_BROADCAST) {
+      const senders = this.streamSenders.get(name);
+      if (senders && senders.delete(key) && senders.size === 0) this.streamSenders.delete(name);
+      return true;
+    }
+    let senders = this.streamSenders.get(name);
+    if (!senders) {
+      senders = new Set();
+      this.streamSenders.set(name, senders);
+    }
+    senders.add(key);
+    const peers: string[] = [];
+    let others = false;
+    const direct = this.directSubs.get(name);
+    for (const sub of this.subscribers.get(name) ?? []) {
+      const subKey = this.subscriberKeyOf(sub);
+      if (subKey === key) continue; // the sender never receives its own broadcast
+      if (subKey !== undefined && direct?.has(subKey) && this.ensurePair(key, subKey)) {
+        peers.push(subKey);
+      } else {
+        others = true;
+      }
+    }
+    return { peers, others };
+  }
+
+  private callerKeyOf(caller: XpcCaller): string | undefined {
+    if (caller.type === 'utility') {
+      return this.utilityPeers.has(caller.portId) ? utilityKey(caller.portId) : undefined;
+    }
+    if (caller.type === 'renderer') {
+      // Only the main frame's preload holds ports; a subframe's call keeps going through main.
+      if (!isMainFrameCaller(caller, caller.webContents)) return undefined;
+      return this.rendererPeers.get(caller.webContents.id);
+    }
+    return undefined;
+  }
+
+  private ownerKeyOf(entry: RegistryEntry): string | undefined {
+    if (entry.type === 'port') {
+      return this.utilityPeers.has(entry.id as string) ? utilityKey(entry.id as string) : undefined;
+    }
+    if (entry.type === 'renderer') return this.rendererPeers.get(entry.id as number);
+    return undefined;
+  }
+
+  private subscriberKeyOf(sub: SubscriberEntry): string | undefined {
+    if (sub.type === 'port') return this.utilityPeers.has(sub.id as string) ? utilityKey(sub.id as string) : undefined;
+    if (sub.type === 'renderer') return this.rendererPeers.get(sub.id as number);
+    return undefined;
+  }
+
+  private rendererKeyOfEvent(event: Electron.IpcMainEvent): string | null {
+    if (!this.directEnabled || !isMainFrameEvent(event)) return null;
+    return this.rendererPeers.get(event.sender.id) ?? null;
+  }
+
+  /** destroyed / render-process-gone end the current session. One listener each, once per webContents. */
+  private watchContents(contents: Electron.WebContents): void {
+    const id = contents.id;
+    if (this.watchedContents.has(id)) return;
+    this.watchedContents.add(id);
+    const leave = (): void => {
+      const key = this.rendererPeers.get(id);
+      if (key === undefined) return;
+      this.rendererPeers.delete(id);
+      this.peerLeft(key);
+    };
+    if (typeof contents.once === 'function') {
+      contents.once('destroyed', () => {
+        this.watchedContents.delete(id);
+        leave();
+      });
+    }
+    if (typeof contents.on === 'function') {
+      contents.on('render-process-gone', leave);
+    }
+  }
+
+  private isReachable(key: string): boolean {
+    if (key.startsWith('u:')) return this.port2Map.has(key.slice(2));
+    const contents = this.liveContentsOf(key);
+    return contents !== undefined;
+  }
+
+  /** The webContents of a renderer key, only while that key is its current session. */
+  private liveContentsOf(key: string): Electron.WebContents | undefined {
+    const id = rendererIdOf(key);
+    if (id === undefined || this.rendererPeers.get(id) !== key) return undefined;
+    const contents = webContents.fromId(id);
+    if (!contents || contents.isDestroyed()) return undefined;
+    return contents;
+  }
+
+  private postPortTo(to: string, peer: string, port: MessagePortMain): boolean {
+    try {
+      if (to.startsWith('u:')) {
+        const port2 = this.port2Map.get(to.slice(2));
+        if (!port2) return false;
+        port2.postMessage({ type: XPC_PORT, peer }, [port]);
+        return true;
+      }
+      const contents = this.liveContentsOf(to);
+      if (!contents) return false;
+      contents.postMessage(XPC_PORT, { peer }, [port]);
+      return true;
+    } catch (error) {
+      console.error('[xpcCenter] could not hand a direct port to', to, error);
+      return false;
+    }
+  }
+
+  private postToPeer(to: string, channel: string, message: Record<string, any>): void {
+    try {
+      if (to.startsWith('u:')) {
+        this.port2Map.get(to.slice(2))?.postMessage({ type: channel, ...message });
+        return;
+      }
+      this.liveContentsOf(to)?.send(channel, message);
+    } catch (_e) {
+      /* a peer that is going away */
+    }
+  }
 }
+
+const utilityKey = (portId: string): string => `u:${portId}`;
+
+const rendererIdOf = (key: string): number | undefined => {
+  if (!key.startsWith('r:')) return undefined;
+  const id = Number(key.slice(2, key.indexOf('#')));
+  return Number.isInteger(id) ? id : undefined;
+};
+
+/** The event was sent by the main frame of its webContents. Anything unreadable is false. */
+const isMainFrameEvent = (event: Electron.IpcMainEvent): boolean => {
+  try {
+    const mainFrame = event.sender.mainFrame;
+    if (!mainFrame || !Number.isInteger(event.processId) || !Number.isInteger(event.frameId)) return false;
+    return event.processId === mainFrame.processId && event.frameId === mainFrame.routingId;
+  } catch {
+    return false;
+  }
+};
 
 export const xpcCenter = new XpcCenter();

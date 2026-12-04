@@ -57,12 +57,34 @@ interface SubscriberEntry {
     type: 'main' | 'renderer' | 'port';
     id: number | string;
 }
+interface XpcCenterOptions {
+    /** Direct ports between processes (1.4.0). Default true; false keeps every call on the 1.3.1 path. */
+    direct?: boolean;
+}
+interface XpcCenterStats {
+    /** whether direct ports are enabled */
+    direct: boolean;
+    /** send() calls routed through main (control calls of openBroadcast excluded) */
+    relayed: number;
+    /** broadcasts fanned out by main */
+    relayedBroadcasts: number;
+    /** direct ports created and still alive, one per process pair */
+    ports: number;
+    /** routes pushed to callers and not withdrawn */
+    routes: number;
+    /** processes that said hello and can take part */
+    peers: number;
+    /** names registered direct */
+    directNames: number;
+}
 /**
  * XpcCenter: runs in the main process.
  * - Listens for __xpc_register__: renderer registers a handleName, center stores {handleName → webContentsId}
  * - Listens for __xpc_exec__ (ipcMain.handle): renderer invokes exec, center forwards to target renderer or utility process,
  *   blocks via semaphore until __xpc_finish__ is received, then returns result.
  * - Listens for __xpc_finish__: target renderer/utility finished execution, unblocks the pending task.
+ * - 1.4.0: pairs processes with a direct port for names registered `direct`, pushes routes, and tells the
+ *   partners of a process that leaves (docs/features/direct-port.md).
  */
 declare class XpcCenter {
     /** handleName → RegistryEntry */
@@ -77,7 +99,28 @@ declare class XpcCenter {
     private subscribers;
     /** main-process subscriber callbacks: handleName → callback */
     private mainSubscriberCallbacks;
-    init(): void;
+    private directEnabled;
+    private relayed;
+    private relayedBroadcasts;
+    /** webContentsId → peer key of its main-frame preload's current session */
+    private rendererPeers;
+    /** webContents ids whose destroyed / render-process-gone events are watched (once per webContents) */
+    private watchedContents;
+    /** portIds of utility processes that said hello */
+    private utilityPeers;
+    /** `a|b` (sorted peer keys) → [a, b]; one direct port per pair */
+    private pairs;
+    /** handleName → owner peer key, for names whose current owner registered them direct */
+    private directNames;
+    /** handleName → peer keys holding a route to its owner */
+    private routeHolders;
+    /** handleName → peer keys subscribed direct */
+    private directSubs;
+    /** handleName → peer keys with an open broadcast stream */
+    private streamSenders;
+    init(options?: XpcCenterOptions): void;
+    /** Counters and table sizes, for checking that direct traffic no longer passes through main. */
+    getStats(): XpcCenterStats;
     /**
      * Register a main-process handleName in the registry with webContentsId = 0.
      */
@@ -102,8 +145,13 @@ declare class XpcCenter {
      *
      * @param handleName - The handler name
      * @param portId - The port_id returned by registerPort()
+     * @param direct - the registration asked for direct ports (1.4.0)
      */
-    registerPortHandler(handleName: string, portId: string): void;
+    registerPortHandler(handleName: string, portId: string, direct?: boolean): void;
+    /** A utility process said hello: it supports direct ports. Called by createUtilityProcess() only. */
+    helloPort(portId: string): void;
+    /** A utility process subscribed; `direct` marks it reachable over a direct port. */
+    subscribePort(handleName: string, portId: string, direct?: boolean): void;
     /**
      * Drop every record belonging to one utility process, and settle the tasks
      * that are waiting on it. Called when the child exits (crash included) or is
@@ -147,9 +195,37 @@ declare class XpcCenter {
     /**
      * Broadcast to all subscribers of a handleName, excluding the sender.
      * Fire-and-forget: does not wait for subscriber responses.
+     * `skip` (1.4.0): peer keys an openBroadcast stream already delivered to over direct ports.
      */
-    broadcast(handleName: string, params: any, sender: SubscriberEntry): void;
+    broadcast(handleName: string, params: any, sender: SubscriberEntry, skip?: string[]): void;
     private setupListeners;
+    /**
+     * Record a registration of `handleName` by `ownerKey` (null: main, a process without hello, or a subframe).
+     * Any new registration withdraws the routes to the old owner, unless the same owner re-registers direct; an old
+     * direct owner that lost the name is told to stop serving it, so a direct call still on its way gets a miss.
+     */
+    private claim;
+    /** While forwarding a call to a direct owner, give the caller a port to it and a route for the name. */
+    private offerRoute;
+    /** One port per pair of processes. Both sides get their end before anything else is sent to them. */
+    private ensurePair;
+    /** A peer left: drop its pairs, routes, names, subscriptions and streams, and tell each partner. */
+    private peerLeft;
+    /** Record a subscription; tell open streams of this name that their audience changed. */
+    private noteSubscriber;
+    /** `__xpc_open_broadcast__` / `__xpc_close_broadcast__` from a stream sender. */
+    private streamControl;
+    private callerKeyOf;
+    private ownerKeyOf;
+    private subscriberKeyOf;
+    private rendererKeyOfEvent;
+    /** destroyed / render-process-gone end the current session. One listener each, once per webContents. */
+    private watchContents;
+    private isReachable;
+    /** The webContents of a renderer key, only while that key is its current session. */
+    private liveContentsOf;
+    private postPortTo;
+    private postToPeer;
 }
 declare const xpcCenter: XpcCenter;
 
@@ -351,4 +427,4 @@ declare const createXpcMainEmitter: <T>(className: string) => XpcEmitterOf<T>;
  */
 declare const xpcIgnore: (target: any, propertyKey: string) => void;
 
-export { type SubscriberEntry, type UtilityProcessOptions, type XpcCaller, type XpcEmitterOf, XpcMainHandler, type XpcPayload, XpcTask, type XpcUtilityProcess, createUtilityProcess, createXpcMainEmitter, getXpcCaller, isMainFrameCaller, xpcCenter, xpcIgnore, xpcMain };
+export { type SubscriberEntry, type UtilityProcessOptions, type XpcCaller, type XpcCenterOptions, type XpcCenterStats, type XpcEmitterOf, XpcMainHandler, type XpcPayload, XpcTask, type XpcUtilityProcess, createUtilityProcess, createXpcMainEmitter, getXpcCaller, isMainFrameCaller, xpcCenter, xpcIgnore, xpcMain };

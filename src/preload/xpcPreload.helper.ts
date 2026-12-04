@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import { XpcPayload, XpcRendererApi } from '../shared/xpc.type';
+import { XpcBroadcastStream, XpcDirectStats, XpcHandleOptions, XpcPayload, XpcRendererApi } from '../shared/xpc.type';
+import { XpcDirectClient, createXpcSession } from '../shared/xpcDirect.helper';
 import { generateXpcId } from './xpcId.helper';
 
 const XPC_REGISTER = '__xpc_register__';
@@ -8,6 +9,17 @@ const XPC_FINISH = '__xpc_finish__';
 const XPC_SUBSCRIBE = '__xpc_subscribe__';
 const XPC_BROADCAST = '__xpc_broadcast__';
 const XPC_BROADCAST_DISPATCH = '__xpc_broadcast_dispatch__';
+// 1.4.0 direct ports (docs/features/direct-port.md)
+const XPC_HELLO = '__xpc_hello__';
+const XPC_PORT = '__xpc_port__';
+const XPC_ROUTE = '__xpc_route__';
+const XPC_PEER_GONE = '__xpc_peer_gone__';
+/** The three channels this module listens on for direct ports. handle() / removeHandle() never touch them. */
+const XPC_DIRECT_CHANNELS = new Set([XPC_PORT, XPC_ROUTE, XPC_PEER_GONE]);
+const XPC_RESERVED_PREFIX = '__xpc_';
+
+/** Only the main frame's preload takes part in direct ports; a subframe keeps going through main. */
+const isMainFrame = (process as any).isMainFrame !== false;
 
 type XpcHandler = (payload: XpcPayload) => Promise<any>;
 
@@ -17,24 +29,73 @@ export const xpcHandlers = new Map<string, XpcHandler>();
 /** Global subscriber callbacks: handleName → callback */
 const xpcSubscribers = new Map<string, (payload: XpcPayload) => void>();
 let broadcastDispatchListenerSetup = false;
+let directListenersSetup = false;
 
 export type { XpcRendererApi } from '../shared/xpc.type';
+
+/**
+ * The 1.3.1 send path: ipcRenderer.invoke(__xpc_exec__), which blocks until the target finishes.
+ */
+const sendViaMain = async (handleName: string, params?: any): Promise<any> => {
+  const payload: XpcPayload = {
+    id: generateXpcId(),
+    handleName,
+    params,
+    ret: null,
+  };
+
+  return await ipcRenderer.invoke(XPC_EXEC, payload);
+};
+
+/** The 1.3.1 broadcast path. `skip` is only added by an openBroadcast stream that reached some subscribers directly. */
+const broadcastViaMain = (handleName: string, params: any, skip?: string[]): void => {
+  ipcRenderer.send(XPC_BROADCAST, skip && skip.length > 0 ? { handleName, params, skip } : { handleName, params });
+};
+
+const directClient = new XpcDirectClient({
+  sendViaMain,
+  broadcastViaMain,
+  getHandler: (handleName) => xpcHandlers.get(handleName),
+  getSubscriber: (handleName) => xpcSubscribers.get(handleName),
+  // A DOM MessagePort: assignment, so a port can never carry two listeners.
+  bindPort: (port, onData) => {
+    port.onmessage = (event: MessageEvent) => onData(event.data);
+  },
+  unbindPort: (port) => {
+    port.onmessage = null;
+  },
+  generateId: generateXpcId,
+  tag: 'xpcPreload',
+});
 
 /**
  * Register a handleName with the main process and bind a local async handler.
  * When another renderer calls send() with this handleName, xpcCenter will forward
  * the payload to this renderer, the handler executes, and result is sent back via __xpc_finish__.
+ * `{ direct: true }` (1.4.0): later calls from other processes arrive over a direct port.
  */
-const handle = (handleName: string, handler: XpcHandler): void => {
+const handle = (handleName: string, handler: XpcHandler, options?: XpcHandleOptions): void => {
+  if (XPC_DIRECT_CHANNELS.has(handleName)) {
+    console.error(`[xpcPreload] "${handleName}" is an internal channel and cannot be handled`);
+    return;
+  }
+  const direct = options?.direct === true;
+  if (direct && handleName.startsWith(XPC_RESERVED_PREFIX)) {
+    console.error(`[xpcPreload] "${handleName}" is reserved and cannot be registered direct`);
+    return;
+  }
+  const directHere = direct && isMainFrame;
+
   // Remove existing listener to prevent stacking when the same handleName is re-registered
   if (xpcHandlers.has(handleName)) {
     ipcRenderer.removeAllListeners(handleName);
   }
 
   xpcHandlers.set(handleName, handler);
+  directClient.serve(handleName, directHere);
 
   // Notify main process about this registration
-  ipcRenderer.send(XPC_REGISTER, { handleName });
+  ipcRenderer.send(XPC_REGISTER, directHere ? { handleName, direct: true } : { handleName });
 
   // Listen for incoming handleName events forwarded by xpcCenter
   ipcRenderer.on(handleName, async (_event, payload: XpcPayload) => {
@@ -62,31 +123,34 @@ const handle = (handleName: string, handler: XpcHandler): void => {
  * Remove a registered handler.
  */
 const removeHandle = (handleName: string): void => {
+  if (XPC_DIRECT_CHANNELS.has(handleName)) {
+    console.error(`[xpcPreload] "${handleName}" is an internal channel and cannot be removed`);
+    return;
+  }
   xpcHandlers.delete(handleName);
+  directClient.serve(handleName, false);
   ipcRenderer.removeAllListeners(handleName);
 };
 
 /**
- * Send a message to another renderer (or any registered handler) via main process.
- * Uses ipcRenderer.invoke(__xpc_exec__) which blocks until the target finishes.
+ * Send a message to another renderer (or any registered handler).
+ * Through main by default (ipcRenderer.invoke(__xpc_exec__), which blocks until the target finishes); over a
+ * direct port once main has routed this name to a direct owner (1.4.0).
  * Returns the ret value from the target handler, or null.
  */
-const send = async (handleName: string, params?: any): Promise<any> => {
-  const payload: XpcPayload = {
-    id: generateXpcId(),
-    handleName,
-    params,
-    ret: null,
-  };
-
-  return await ipcRenderer.invoke(XPC_EXEC, payload);
-};
+const send = (handleName: string, params?: any): Promise<any> => directClient.send(handleName, params);
 
 /**
  * Subscribe to a handleName. When another process broadcasts to this handleName,
  * the callback will be invoked with the full XpcPayload.
+ * `{ direct: true }` (1.4.0): an openBroadcast stream reaches this subscription over a direct port.
  */
-const subscribe = (handleName: string, callback: (payload: XpcPayload) => void): void => {
+const subscribe = (handleName: string, callback: (payload: XpcPayload) => void, options?: XpcHandleOptions): void => {
+  const direct = options?.direct === true;
+  if (direct && handleName.startsWith(XPC_RESERVED_PREFIX)) {
+    console.error(`[xpcPreload] "${handleName}" is reserved and cannot be subscribed direct`);
+    return;
+  }
   // Overwrite is the intended semantics — it is what keeps a re-subscribing consumer from
   // accumulating listeners, which matters because there is deliberately no unsubscribe().
   // But it is silent, so TWO DIFFERENT consumers on one channel means the earlier one is
@@ -100,7 +164,7 @@ const subscribe = (handleName: string, callback: (payload: XpcPayload) => void):
   xpcSubscribers.set(handleName, callback);
 
   // Notify main process about this subscription
-  ipcRenderer.send(XPC_SUBSCRIBE, { handleName });
+  ipcRenderer.send(XPC_SUBSCRIBE, direct && isMainFrame ? { handleName, direct: true } : { handleName });
 
   // Setup broadcast dispatch listener once
   if (!broadcastDispatchListenerSetup) {
@@ -119,7 +183,35 @@ const subscribe = (handleName: string, callback: (payload: XpcPayload) => void):
  * Fire-and-forget: does not wait for subscriber responses.
  */
 const broadcast = (handleName: string, params?: any): void => {
-  ipcRenderer.send(XPC_BROADCAST, { handleName, params });
+  broadcastViaMain(handleName, params);
+};
+
+/**
+ * Open a broadcast stream (1.4.0): resolves once ports to the direct subscribers are in place, so the stream's
+ * messages to each subscriber keep their order. Subscribers without `direct` still receive through main.
+ */
+const openBroadcast = (handleName: string): Promise<XpcBroadcastStream> => directClient.openBroadcast(handleName);
+
+/** Direct-port tables of this preload. */
+const getStats = (): XpcDirectStats => directClient.getStats();
+
+/**
+ * The three direct-port channels: registered once per preload load, behind a flag, and only in the main frame.
+ * Then hello with a new session, so main treats a reload as a new peer.
+ */
+const setupDirectPorts = (): void => {
+  if (directListenersSetup || !isMainFrame) return;
+  directListenersSetup = true;
+  ipcRenderer.on(XPC_PORT, (event: any, message: { peer?: string }) => {
+    directClient.onPort(message?.peer, event?.ports?.[0]);
+  });
+  ipcRenderer.on(XPC_ROUTE, (_event, message: any) => {
+    directClient.onRoute(message);
+  });
+  ipcRenderer.on(XPC_PEER_GONE, (_event, message: { peer?: string }) => {
+    directClient.onPeerGone(message?.peer);
+  });
+  ipcRenderer.send(XPC_HELLO, { session: createXpcSession(), direct: 1 });
 };
 
 /**
@@ -127,8 +219,8 @@ const broadcast = (handleName: string, params?: any): void => {
  */
 const createXpcRendererApi = (): XpcRendererApi => {
   return {
-    handle: (handleName: string, handler: (payload: XpcPayload) => Promise<any>): void => {
-      handle(handleName, handler);
+    handle: (handleName: string, handler: (payload: XpcPayload) => Promise<any>, options?: XpcHandleOptions): void => {
+      handle(handleName, handler, options);
     },
     removeHandle: (handleName: string): void => {
       removeHandle(handleName);
@@ -136,14 +228,22 @@ const createXpcRendererApi = (): XpcRendererApi => {
     send: (handleName: string, params?: any): Promise<any> => {
       return send(handleName, params);
     },
-    subscribe: (handleName: string, callback: (payload: XpcPayload) => void): void => {
-      subscribe(handleName, callback);
+    subscribe: (handleName: string, callback: (payload: XpcPayload) => void, options?: XpcHandleOptions): void => {
+      subscribe(handleName, callback, options);
     },
     broadcast: (handleName: string, params?: any): void => {
       broadcast(handleName, params);
     },
+    openBroadcast: (handleName: string): Promise<XpcBroadcastStream> => {
+      return openBroadcast(handleName);
+    },
+    getStats: (): XpcDirectStats => {
+      return getStats();
+    },
   };
 };
+
+setupDirectPorts();
 
 /** The xpcRenderer API instance */
 export const xpcRenderer: XpcRendererApi = createXpcRendererApi();

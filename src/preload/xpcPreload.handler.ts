@@ -1,4 +1,4 @@
-import { XpcPayload } from '../shared/xpc.type';
+import { XpcHandleOptions, XpcPayload } from '../shared/xpc.type';
 import { buildXpcChannel, getHandlerMethodNames } from '../shared/xpcHandler.type';
 import { xpcRenderer } from './xpcPreload.helper';
 
@@ -31,7 +31,7 @@ import { xpcRenderer } from './xpcPreload.helper';
  * ```
  */
 export class XpcPreloadHandler {
-  constructor() {
+  constructor(options?: XpcHandleOptions) {
     const className = this.constructor.name;
     const methodNames = getHandlerMethodNames(Object.getPrototypeOf(this));
     for (const methodName of methodNames) {
@@ -44,7 +44,7 @@ export class XpcPreloadHandler {
           console.error('[XpcPreloadHandler] error in', channel, error);
           return null;
         }
-      });
+      }, options);
     }
   }
 }

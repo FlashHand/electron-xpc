@@ -84,6 +84,11 @@ xpc.handle('renderer/receipts', async () => {
   return drained;
 });
 
+// T15 / T16 (1.4.0): a direct handler and a direct subscription in the renderer.
+xpc.handle('renderer/directEcho', async payload => ({ from: 'renderer', echoed: payload.params ?? null }), { direct: true });
+const streamReceipts = [];
+xpc.subscribe('harness/stream', payload => streamReceipts.push(payload.params?.i), { direct: true });
+
 xpc.subscribe('bus/ping', payload => {
   const from = payload.params?.from ?? null;
   rendererReceipts.push(from);
@@ -307,6 +312,66 @@ const CASES = [
       expectEqual(nested?.type, 'main', 'caller type through xpcMain.send()');
       expectEqual(nested?.mainFrame, false, 'main is not a frame');
       return 'renderer call → renderer + main frame; xpcMain.send() → main';
+    },
+  },
+  {
+    id: 'T14',
+    group: 'direct ports (1.4.0)',
+    title: 'renderer → utility A goes direct',
+    run: async () => {
+      await xpc.send('utility/A/directEcho', { n: 1 }); // first call: through main, which hands out the port
+      await wait(50);
+      const before = await xpc.send('harness/stats');
+      for (let i = 2; i <= 21; i++) {
+        const r = await xpc.send('utility/A/directEcho', { n: i });
+        expectEqual(r?.echoed?.n, i, `call ${i}`);
+      }
+      const after = await xpc.send('harness/stats');
+      expectEqual(after.relayed - before.relayed, 1, 'relayed grew only by the stats call');
+      if (xpc.getStats().ports < 1) fail('the renderer holds no direct port');
+      return `20 calls direct, ${after.ports} port(s) in main's table`;
+    },
+  },
+  {
+    id: 'T15',
+    title: 'utility A → renderer goes direct',
+    run: async () => {
+      await xpc.send('utility/A/callOut', { target: 'renderer/directEcho' });
+      await wait(50);
+      const before = await xpc.send('harness/stats');
+      const r = await xpc.send('utility/A/callOut', { target: 'renderer/directEcho' });
+      const after = await xpc.send('harness/stats');
+      expectEqual(r?.ret?.from, 'renderer', 'responder');
+      // callOut itself (renderer → A, not direct) and the stats call go through main; A's inner call does not.
+      expectEqual(after.relayed - before.relayed, 2, 'relayed: callOut + stats only');
+      return 'A reached the renderer over the shared direct port';
+    },
+  },
+  {
+    id: 'T16',
+    title: 'utility A streams 50 messages in order',
+    run: async () => {
+      streamReceipts.length = 0;
+      const r = await xpc.send('utility/A/stream', { n: 50 });
+      expectEqual(r?.sent, 50, 'sent');
+      await wait(SETTLE_MS);
+      expectEqual(streamReceipts.length, 50, 'received');
+      streamReceipts.forEach((v, i) => expectEqual(v, i + 1, `message ${i + 1}`));
+      return '1..50 received once each, in order';
+    },
+  },
+  {
+    id: 'T17',
+    title: 'stats and listener hygiene',
+    run: async () => {
+      const s = await xpc.send('harness/stats');
+      expectEqual(s.direct, true, 'direct enabled');
+      if (s.ports < 1) fail(`main reports ${s.ports} direct ports`);
+      const mine = xpc.getStats();
+      expectEqual(mine.pending, 0, 'renderer direct calls still waiting');
+      expectEqual(mine.streams, 0, 'renderer open streams');
+      if (mine.routes < 1) fail('the renderer holds no route');
+      return `main ${JSON.stringify(s)} · renderer ${JSON.stringify(mine)}`;
     },
   },
 ];

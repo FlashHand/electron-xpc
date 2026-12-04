@@ -26,8 +26,8 @@ remaining asymmetry between the utility layer and the other three, and because t
 Electron projects mandate the handler/emitter pattern for all IPC, which would make this a
 prerequisite for adopting utility XPC there.
 
-**Ral reviewed and deferred this on 2026-08-19.** Stays in the backlog; do not implement without a
-new decision.
+**Ral reviewed and deferred this on 2026-08-19.** **Done in 1.4.0** (xpc-010): the direct-port design
+(Ral confirmed 2026-12-04) needs `super({ direct: true })` on a utility handler, so B1 was taken in with it.
 
 ### B2 — Withdraw registry ownership on `removeHandle()`
 

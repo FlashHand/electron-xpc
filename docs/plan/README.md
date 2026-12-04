@@ -1,6 +1,23 @@
 # Delivery plan
 
-## Current sprint — caller context (`1.3.0`)
+## Current sprint — direct ports (`1.4.0`)
+
+Feature: [../features/direct-port.md](../features/direct-port.md) · design
+`overmind/areas/agent-runtime/xpc/direct-port.html` · Ral confirmed development 2026-12-04 18:40
+
+| Task | Scope | Requirement | depends-on | Status |
+|---|---|---|---|---|
+| [xpc-008](tasks/xpc-008.md) | main: sessions, pairs, routes, leave, switch, stats | R2 R5–R7 R9 R10 | — | in-progress |
+| [xpc-009](tasks/xpc-009.md) | preload direct client | R1 R3–R5 | xpc-008 | in-progress |
+| [xpc-010](tasks/xpc-010.md) | utility direct client, B1 | R1 R11 | xpc-009 | in-progress |
+| [xpc-011](tasks/xpc-011.md) | `openBroadcast`, direct subscribe | R8 | xpc-010 | in-progress |
+| [xpc-012](tasks/xpc-012.md) | tests, harness, READMEs, 1.4.0 | Acceptance | xpc-011 | in-progress |
+
+The five tasks change one control plane and share one test world, so they are developed in order on
+`main` and verified together by one independent read-only review. Not done by the agent: the Electron
+harness run (T1–T17) and `npm publish` — both Ral's.
+
+## Previous sprint — caller context (`1.3.0`)
 
 Feature: [../features/caller-context.md](../features/caller-context.md)
 

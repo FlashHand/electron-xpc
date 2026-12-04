@@ -90,6 +90,9 @@ xpcMain.handle('harness/whoCalled', async () => {
 });
 xpcMain.handle('harness/whoCalledFromMain', async () => xpcMain.send('harness/whoCalled'));
 
+/** T14–T17 (1.4.0): main's direct-port counters. This call itself is counted in relayed. */
+xpcMain.handle('harness/stats', async () => xpcCenter.getStats());
+
 /** T12: fork a utility process that owns no handlers and only broadcasts. */
 xpcMain.handle('harness/forkC', async () => {
   if (utilC) {

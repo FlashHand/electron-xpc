@@ -54,9 +54,11 @@ wire types and the handler/emitter reflection helpers used by all four.
                           └──────────────────────────────┘
 ```
 
-**Every** message crosses the main process. There is no direct renderer↔renderer or
-utility↔utility channel; `xpcCenter` is the only router, which is what makes one flat `handleName`
-namespace work across all layers.
+`xpcCenter` is the only router, which is what makes one flat `handleName` namespace work across all
+layers. Up to 1.3.1 **every** message crossed the main process. Since 1.4.0 a handler or subscription
+that declares `{ direct: true }` is reached over a **direct port** between the two processes after the
+first call — main still decides who owns a name and creates the port, but no longer carries the data
+(see [Routing: direct ports](#routing-direct-ports-140)). Everything without `direct` routes as before.
 
 ## Ownership and state
 
@@ -69,6 +71,9 @@ namespace work across all layers.
 | local `handlers` map | each process | process lifetime |
 | local `pendingTasks` map | preload (implicit, via `ipcRenderer.invoke`) and utility (explicit, semaphore) | until settled |
 | `mainSubscriberCallbacks` | `xpcCenter` (main) | process lifetime |
+| `sessions` (`webContentsId → peer key`), utility hello set | `xpcCenter` (main) | hello → reload / destroy / exit |
+| `pairs` (sorted peer keys → pair), `directNames`, `routeHolders`, `directSubs`, `streamSenders` | `xpcCenter` (main) | until a side leaves, or overwrite |
+| direct `ports` (`peer → port`), `routes` (`name → peer`), direct `pending`, `viaMainPending`, `streams` | each preload / utility (`XpcDirectClient`) | until the peer leaves |
 
 `createUtilityProcess()` in the main process creates utility processes. Nothing else creates a
 process. The router never creates a handler; it only records who claimed a name.
@@ -88,6 +93,15 @@ bundles must not pull in main-process code. Values are the contract.
 | `XPC_SUBSCRIBE` | `__xpc_subscribe__` | renderer→main, utility→main | add self as subscriber |
 | `XPC_BROADCAST` | `__xpc_broadcast__` | renderer→main, utility→main | ask the router to fan out |
 | `XPC_BROADCAST_DISPATCH` | `__xpc_broadcast_dispatch__` | main→renderer, main→utility | fan-out delivery |
+| `XPC_HELLO` (1.4.0) | `__xpc_hello__` | preload→main (ipc), utility→main (port) | `{ session, direct: 1 }`: this process supports direct ports |
+| `XPC_PORT` (1.4.0) | `__xpc_port__` | main→preload (`webContents.postMessage`), main→utility (port transfer) | `{ peer }` + one port |
+| `XPC_ROUTE` (1.4.0) | `__xpc_route__` | main→preload, main→utility | `{ handleName, peer }` / `{ handleName, peer: null }` / `{ handleName, peer: null, broadcast: true }` |
+| `XPC_PEER_GONE` (1.4.0) | `__xpc_peer_gone__` | main→preload, main→utility | `{ peer }` |
+
+Optional fields added in 1.4.0, sent only by a 1.4.0 preload / utility: `direct: true` on
+`__xpc_register__` and `__xpc_subscribe__`; `skip: [peer]` on `__xpc_broadcast__` from an
+`openBroadcast` stream. Without them every message is byte-for-byte 1.3.1
+(`test/wireCompat.test.mjs` against `test/fixtures/wire-1.3.1.json`).
 
 Two deliberate asymmetries, kept because they are load-bearing and changing them would be a
 breaking wire change for no behavioral gain:
@@ -139,6 +153,40 @@ utility.send(name)                main process                     owner of `nam
 The reply must carry the utility's original task id. `exec()` mints its own id internally for the
 downstream leg; those two ids are different and must not be confused.
 
+## Routing: direct ports (1.4.0)
+
+Feature: [../features/direct-port.md](../features/direct-port.md). Peer keys: `r:<webContentsId>#<session>`
+(main frame preload, session minted per load) and `u:<portId>`.
+
+```text
+A (caller)                       main xpcCenter                           B (owner)
+  │ __xpc_hello__ {session} ─────►│◄──── __xpc_hello__ ──────────────────────│
+  │                               │◄──── __xpc_register__ {name, direct} ───│
+  │ send(name) through main ─────►│ execAs: owner is B and name is direct,  │
+  │                               │ A is a hello'd main frame / utility:    │
+  │◄─ __xpc_port__ {peer:B} + p1 ─┤ one MessageChannelMain per pair  ──────►│ p2 + {peer:A}
+  │◄─ __xpc_route__ {name → B} ───┤ forward as 1.3.1 ──────────────────────►│
+  │◄──────── result ──────────────┤◄────────────── result ──────────────────│
+  │ send(name) ═══════════ port: {id, handleName, params} ═════════════════►│
+  │◄══════════════════════ port: {id, ret} | {id, miss:true} ═══════════════│
+```
+
+| Decision point | Rule |
+|---|---|
+| caller goes direct | route for the name **and** port to that peer **and** no call to that name pending through main |
+| main pushes a route | direct enabled · name registered direct by its current owner · caller hello'd (renderer: main frame) · caller ≠ owner · not pushed to this caller already |
+| miss | owner answers `{ id, miss: true }` without running; caller drops the route and re-sends through main |
+| overwrite | any later registration withdraws routes (`route null` to every holder) and tells the old direct owner to stop serving |
+| peer leaves | `__xpc_peer_gone__` to its partners; partners close the port, drop routes, settle pending with `null` |
+| `init({ direct: false })` | no hello listener: no session is recorded, so nothing is ever paired |
+
+Streams: `openBroadcast(name)` calls the main-answered names `__xpc_open_broadcast__` /
+`__xpc_close_broadcast__` over the existing exec path. Main pairs the sender with every direct subscriber
+and replies `{ peers, others }`; the stream then posts to those peers directly and sends one
+`__xpc_broadcast__ { handleName, params, skip: peers }` through main only when `others` is true. A
+subscribe that changes an open stream's audience makes main push `{ handleName, peer: null, broadcast: true }`
+to the stream's sender, which refreshes.
+
 ## Routing: `broadcast()` / `subscribe()`
 
 `subscribe()` appends `{type, id}` to `subscribers[handleName]`. It **must not** write to the
@@ -187,7 +235,8 @@ self-exclusion and broadcast. See
 |---|---|
 | Utility registers handler | registry entry points at its portId |
 | Utility subscribes | subscriber entry appended; registry untouched |
-| Utility exits or is killed | port removed; every registry entry and subscriber entry for that portId removed; every pending task targeting that portId settled with `null` |
+| Utility exits or is killed | port removed; every registry entry and subscriber entry for that portId removed; every pending task targeting that portId settled with `null`; its direct pairs, routes and names dropped and `__xpc_peer_gone__` sent to its partners |
+| Preload hello with a new session (reload, navigation), renderer destroyed or crashed | the old peer key leaves: pairs, routes, direct names and direct subscriptions dropped, `__xpc_peer_gone__` to partners. Registry and subscriber entries keyed by webContentsId stay as in 1.3.1 |
 | `handle()` on an already-owned name | ownership transfers to the new claimant (logged) |
 | Renderer destroyed | *not currently cleaned up* — see [plan/backlog.md](../plan/backlog.md) |
 
@@ -216,9 +265,11 @@ Calls forwarded to a renderer or utility handler carry no caller: the wire proto
 | `electron-xpc/main` | `xpcCenter`, `xpcMain`, `createUtilityProcess`, `XpcTask`, `XpcMainHandler`, `getXpcCaller`, `isMainFrameCaller`, `createXpcMainEmitter`, `xpcIgnore`, types (incl. `XpcCaller`) |
 | `electron-xpc/preload` | `xpcRenderer` (auto-exposed to `window`), `xpcHandlers`, `XpcPreloadHandler`, `createXpcPreloadEmitter`, `xpcIgnore`, types |
 | `electron-xpc/renderer` | `xpcRenderer` (bridge reference), `XpcRendererHandler`, `createXpcRendererEmitter`, `xpcIgnore`, types |
-| `electron-xpc/utilityProcess` | `xpcUtilityProcess`, types |
+| `electron-xpc/utilityProcess` | `xpcUtilityProcess`, `XpcUtilityProcessHandler`, `createXpcUtilityProcessEmitter`, `xpcIgnore`, types |
 
-`xpcCenter.init()` must be called once in the main process before any other layer is used.
+`xpcCenter.init(options?)` must be called once in the main process before any other layer is used;
+`{ direct: false }` turns direct ports off. `xpcCenter.getStats()`, `xpcRenderer.getStats()` and
+`xpcUtilityProcess.getStats()` report relayed counts and port / route / pending table sizes.
 
 ## Design decisions
 
@@ -230,8 +281,11 @@ Calls forwarded to a renderer or utility handler carry no caller: the wire proto
 | D4 | Handler methods take 0 or 1 parameter | The wire carries a single `params` field; `XpcEmitterOf<T>` maps 2+ parameter methods to `never` so misuse is a compile error |
 | D5 | Wire constants duplicated per layer, not shared | Prevents preload/renderer bundles from importing main-process modules |
 | D6 | portId minted at fork, not at first handler registration | Identity must exist before the utility registers anything, otherwise broadcast-only utilities have no identity |
-| D7 | Handler/emitter classes exist for main/preload/renderer but **not** utility | Deferred, not rejected — see [plan/backlog.md](../plan/backlog.md) |
+| D7 | Handler/emitter classes exist for all four layers | Utility added in 1.4.0 (backlog B1), needed for `super({ direct: true })` on a utility handler |
 | D8 | Caller context via `AsyncLocalStorage`, read with `getXpcCaller()` — not an extra handler parameter | Keeps D4 (0 or 1 parameter) and every existing emitter type unchanged; a per-call store cannot leak between concurrent calls the way a "current caller" variable would |
+| D9 | Direct calls park on promise resolvers, not semaphores | The direct client is shared by preload and utility; preload never loaded `@rig-lib/semaphore` and must not start to (sandboxed preloads) |
+| D10 | Main creates ports, never a separate XPC hub process | Only main can create `MessageChannelMain`; one port per pair, created once |
+| D11 | `openBroadcast` talks to main through main-answered exec names, not new message types | An old main answers `null` and the stream falls back to `broadcast()` with no wire change |
 
 ## Invariants
 
@@ -243,6 +297,9 @@ Calls forwarded to a renderer or utility handler carry no caller: the wire proto
 5. A task result is matched to its task by an id minted in the *originating* process.
 6. Every route recorded for a utility process is removed when that process exits.
 7. Subscribers receive the full `XpcPayload`; the user's data is `payload.params`.
+8. At most one direct port per pair of processes; each port has exactly one listener.
+9. A direct call runs at most once: a miss runs nothing and is re-sent through main.
+10. Without `direct`, every message is the 1.3.1 message.
 
 Invariant 4 is the one the current implementation violates for the utility layer — see
 [issues/](../issues/).

@@ -244,6 +244,60 @@ What it cannot tell you:
 
 The library reports who called; deciding what that caller may do stays with your app. Renderer and utility-process handlers do not get a caller.
 
+## Direct Ports (1.4.0)
+
+By default every `send()` and `broadcast()` passes through the main process, which decodes and re-encodes the
+data. A handler or subscription that declares `{ direct: true }` is reached over a **direct port** between the
+two processes after the first call. Callers do not change: `send()` and emitters pick the path themselves.
+
+```ts
+// utility process (or preload): the handler opts in
+xpcUtilityProcess.handle('agentHost/hello', async ({ params }) => ({ text: `hello ${params.name}` }), { direct: true });
+
+// class handlers, all layers that have one: preload, renderer, utility
+import { XpcUtilityProcessHandler, createXpcUtilityProcessEmitter } from 'electron-xpc/utilityProcess';
+export class IndexHost extends XpcUtilityProcessHandler {
+  constructor() { super({ direct: true }); }
+  async search(params: { query: string }) { return searchFiles(params.query); }
+}
+new IndexHost();
+
+// any caller — unchanged code
+const ret = await xpcRenderer.send('agentHost/hello', { name: 'Ral' });
+const index = createXpcUtilityProcessEmitter<IndexHost>('IndexHost'); // from another utility process
+```
+
+**Streams.** `openBroadcast(name)` (preload/renderer and utility) resolves `{ send, close }` once the ports to the
+direct subscribers exist, so each subscriber receives the stream in order. Subscribers without `direct` still
+receive through main; each subscriber gets each message once.
+
+```ts
+xpcRenderer.subscribe('agentHost/stream', ({ params }) => append(params.text), { direct: true }); // page
+const stream = await xpcUtilityProcess.openBroadcast('agentHost/stream');                         // utility
+stream.send({ text: 'Hel' });
+stream.send({ text: 'lo' });
+stream.close();
+```
+
+| Rule | Behavior |
+|---|---|
+| first call | goes through main, as before; main hands both processes one port and tells the caller the route |
+| later calls | direct, unless a call to that name is still pending through main (order is kept) |
+| owner changes (second `handle()` anywhere, `xpcMain.handle()`) | routes are withdrawn; a call already on its way gets a miss and is re-sent through main — it runs once |
+| owner exits, window closes or reloads | its partners close the port; pending direct calls return `null` |
+| not found, handler throws | `null`, same as through main |
+| main-process handlers, `getXpcCaller()` | never direct; unchanged |
+| subframes | not part of it; they keep going through main |
+| `__xpc_`-prefixed names | cannot be direct |
+| mixed versions | a 1.3.x peer on either side: everything stays on main |
+
+Turn it off with `xpcCenter.init({ direct: false })`. `xpcCenter.getStats()` reports `relayed` (calls through
+main), `relayedBroadcasts`, `ports`, `routes`, `peers`, `directNames`; `xpcRenderer.getStats()` and
+`xpcUtilityProcess.getStats()` report the caller's own `ports`, `routes`, `pending`, `viaMainPending`, `streams`.
+Utility processes must be started with `createUtilityProcess()` to take part.
+
+---
+
 ## Broadcast & Subscribe
 
 Fire-and-forget one-to-many notifications for event-driven communication.
@@ -606,6 +660,21 @@ Main Process (xpcMain)
 
 ---
 
+## Changes in 1.4.0
+
+Direct ports (see *Direct Ports*): `{ direct: true }` on `handle()` / `subscribe()` and on the preload, renderer and
+utility handler classes (`super({ direct: true })`); `openBroadcast()`; `getStats()` on `xpcCenter`, `xpcRenderer`
+and `xpcUtilityProcess`; `xpcCenter.init({ direct: false })`. New utility-process exports:
+`XpcUtilityProcessHandler`, `createXpcUtilityProcessEmitter`, `xpcIgnore`.
+
+Without `direct` nothing changes: the messages are byte-for-byte those of 1.3.1 (checked against a log recorded
+from the 1.3.1 build), and 1.4.0 interoperates with 1.3.x peers in both directions — everything then stays on
+main. The only new message a 1.4.0 preload or utility sends unprompted is `__xpc_hello__`. The preload adds three
+fixed ipc listeners (`__xpc_port__`, `__xpc_route__`, `__xpc_peer_gone__`); `handle()` / `removeHandle()` refuse
+those three names.
+
+---
+
 ## Changes in 1.3.1
 
 A task result no longer carries the request's `params` back. Every receiver read only `id` and `ret`, and
@@ -649,8 +718,10 @@ intent — no documented consumer API changed.
 
 `yarn test:app` builds the package and launches a manual Electron harness in `test/` with one clickable
 button per case: twelve cross-process cases (utility egress, ingress, broadcast self-exclusion, and
-lifecycle) and T13, the caller context. `yarn test:unit` runs the caller-context tests with plain Node
-against `dist/` (Electron stubbed, no window).
+lifecycle), T13 the caller context, and T14–T17 the direct ports. `yarn test:unit` runs every
+`test/*.test.mjs` file with plain Node against `dist/`, one file per process (Electron stubbed, no window;
+direct ports are real `worker_threads` ports). `yarn test:mutants` breaks the built bundle in 14 ways and
+checks that the matching test file catches each one.
 
 ## License
 

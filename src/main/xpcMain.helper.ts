@@ -9,6 +9,7 @@ const XPC_EXEC = '__xpc_exec__';
 const XPC_FINISH = '__xpc_finish__';
 const XPC_SUBSCRIBE = '__xpc_subscribe__';
 const XPC_BROADCAST = '__xpc_broadcast__';
+const XPC_HELLO = '__xpc_hello__';
 
 /**
  * XpcMain: runs in the main process.
@@ -132,10 +133,15 @@ export function createUtilityProcess(options: UtilityProcessOptions): XpcUtility
     const message = event.data;
     const { type, payload, handleName } = message;
 
+    if (type === XPC_HELLO && message.direct === 1) {
+      // 1.4.0: this utility process supports direct ports. An older one never says hello and stays on main.
+      xpcCenter.helloPort(portId);
+    }
+
     if (type === XPC_REGISTER && handleName) {
       console.log(`[xpcMain] Utility process registered handler: ${handleName}`);
       // Register with xpcCenter so other processes can call this handler
-      xpcCenter.registerPortHandler(handleName, portId);
+      xpcCenter.registerPortHandler(handleName, portId, message.direct === true);
     }
 
     if (type === XPC_EXEC && payload) {
@@ -163,13 +169,13 @@ export function createUtilityProcess(options: UtilityProcessOptions): XpcUtility
       // Subscribing is not owning: only the subscriber list is touched here.
       // Writing the registry would steal `handleName` from whichever process
       // actually handles it, since broadcast and send share one namespace.
-      xpcCenter.addSubscriber(handleName, { type: 'port', id: portId });
+      xpcCenter.subscribePort(handleName, portId, message.direct === true);
     }
 
     if (type === XPC_BROADCAST && payload) {
       // Sender identity is the fork-time portId, so a handler-less utility
-      // process can broadcast too.
-      xpcCenter.broadcast(payload.handleName, payload.params, { type: 'port', id: portId });
+      // process can broadcast too. `skip`: subscribers an openBroadcast stream already reached directly.
+      xpcCenter.broadcast(payload.handleName, payload.params, { type: 'port', id: portId }, message.skip);
     }
   });
 

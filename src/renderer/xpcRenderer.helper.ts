@@ -6,4 +6,4 @@ import type { XpcRendererApi } from '../shared/xpc.type';
  */
 export const xpcRenderer = (globalThis as any).xpcRenderer as XpcRendererApi;
 
-export type { XpcRendererApi, XpcPayload } from '../shared/xpc.type';
+export type { XpcRendererApi, XpcPayload, XpcHandleOptions, XpcBroadcastStream, XpcDirectStats } from '../shared/xpc.type';

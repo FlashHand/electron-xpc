@@ -1,0 +1,787 @@
+{
+ "wire": {
+  "r1→main": [
+   {
+    "channel": "__xpc_register__",
+    "data": {
+     "handleName": "p1/echo"
+    }
+   },
+   {
+    "channel": "__xpc_register__",
+    "data": {
+     "handleName": "Notes/add"
+    }
+   },
+   {
+    "channel": "__xpc_finish__",
+    "data": {
+     "id": "#1",
+     "handleName": "p1/echo",
+     "ret": {
+      "from": "p1",
+      "got": {
+       "n": 1
+      }
+     }
+    }
+   },
+   {
+    "channel": "__xpc_finish__",
+    "data": {
+     "id": "#2",
+     "handleName": "p1/echo",
+     "ret": {
+      "from": "p1",
+      "got": {
+       "n": 2
+      }
+     }
+    }
+   },
+   {
+    "channel": "__xpc_finish__",
+    "data": {
+     "id": "#3",
+     "handleName": "p1/echo",
+     "ret": {
+      "from": "p1",
+      "got": {
+       "n": 5
+      }
+     }
+    }
+   },
+   {
+    "channel": "__xpc_exec__",
+    "data": {
+     "id": "#4",
+     "handleName": "nobody/here",
+     "params": {
+      "n": 9
+     },
+     "ret": null
+    }
+   },
+   {
+    "channel": "__xpc_exec__",
+    "data": {
+     "id": "#5",
+     "handleName": "u2/throw",
+     "params": {
+      "n": 10
+     },
+     "ret": null
+    }
+   },
+   {
+    "channel": "__xpc_finish__",
+    "data": {
+     "id": "#6",
+     "handleName": "p1/echo",
+     "ret": {
+      "from": "p1",
+      "got": {
+       "n": 12
+      }
+     }
+    }
+   },
+   {
+    "channel": "__xpc_finish__",
+    "data": {
+     "id": "#7",
+     "handleName": "Notes/add",
+     "ret": {
+      "added": "hi"
+     }
+    }
+   },
+   {
+    "channel": "__xpc_broadcast__",
+    "data": {
+     "handleName": "bus",
+     "params": {
+      "from": "p1"
+     }
+    }
+   }
+  ],
+  "U1→main": [
+   {
+    "data": {
+     "type": "__xpc_register__",
+     "handleName": "u1/echo"
+    }
+   },
+   {
+    "data": {
+     "type": "__xpc_finish__",
+     "payload": {
+      "id": "#1",
+      "handleName": "u1/echo",
+      "ret": {
+       "from": "u1",
+       "got": {
+        "n": 3
+       }
+      }
+     }
+    }
+   },
+   {
+    "data": {
+     "type": "__xpc_finish__",
+     "payload": {
+      "id": "#2",
+      "handleName": "u1/echo",
+      "ret": {
+       "from": "u1",
+       "got": {
+        "n": 4
+       }
+      }
+     }
+    }
+   },
+   {
+    "data": {
+     "type": "__xpc_finish__",
+     "payload": {
+      "id": "#3",
+      "handleName": "u1/echo",
+      "ret": {
+       "from": "u1",
+       "got": {
+        "n": 6
+       }
+      }
+     }
+    }
+   },
+   {
+    "data": {
+     "type": "__xpc_finish__",
+     "payload": {
+      "id": "#4",
+      "handleName": "u1/echo",
+      "ret": {
+       "from": "u1",
+       "got": {
+        "n": 7
+       }
+      }
+     }
+    }
+   },
+   {
+    "data": {
+     "type": "__xpc_exec__",
+     "payload": {
+      "id": "#5",
+      "handleName": "m/echo",
+      "params": {
+       "n": 8
+      },
+      "ret": null
+     }
+    }
+   },
+   {
+    "data": {
+     "type": "__xpc_finish__",
+     "payload": {
+      "id": "#6",
+      "handleName": "u1/echo",
+      "ret": {
+       "from": "u1",
+       "got": {
+        "n": 11
+       }
+      }
+     }
+    }
+   },
+   {
+    "data": {
+     "type": "__xpc_broadcast__",
+     "payload": {
+      "id": "#7",
+      "handleName": "bus",
+      "params": {
+       "from": "u1"
+      }
+     }
+    }
+   }
+  ],
+  "U2→main": [
+   {
+    "data": {
+     "type": "__xpc_register__",
+     "handleName": "u2/throw"
+    }
+   },
+   {
+    "data": {
+     "type": "__xpc_subscribe__",
+     "handleName": "bus"
+    }
+   },
+   {
+    "data": {
+     "type": "__xpc_exec__",
+     "payload": {
+      "id": "#1",
+      "handleName": "p1/echo",
+      "params": {
+       "n": 5
+      },
+      "ret": null
+     }
+    }
+   },
+   {
+    "data": {
+     "type": "__xpc_exec__",
+     "payload": {
+      "id": "#2",
+      "handleName": "u1/echo",
+      "params": {
+       "n": 6
+      },
+      "ret": null
+     }
+    }
+   },
+   {
+    "data": {
+     "type": "__xpc_exec__",
+     "payload": {
+      "id": "#3",
+      "handleName": "u1/echo",
+      "params": {
+       "n": 7
+      },
+      "ret": null
+     }
+    }
+   },
+   {
+    "data": {
+     "type": "__xpc_finish__",
+     "payload": {
+      "id": "#4",
+      "handleName": "u2/throw",
+      "ret": null
+     }
+    }
+   },
+   {
+    "data": {
+     "type": "__xpc_register__",
+     "handleName": "p1/echo"
+    }
+   },
+   {
+    "data": {
+     "type": "__xpc_finish__",
+     "payload": {
+      "id": "#5",
+      "handleName": "p1/echo",
+      "ret": {
+       "from": "u2",
+       "got": {
+        "n": 13
+       }
+      }
+     }
+    }
+   }
+  ],
+  "r2→main": [
+   {
+    "channel": "__xpc_subscribe__",
+    "data": {
+     "handleName": "bus"
+    }
+   },
+   {
+    "channel": "__xpc_exec__",
+    "data": {
+     "id": "#1",
+     "handleName": "p1/echo",
+     "params": {
+      "n": 1
+     },
+     "ret": null
+    }
+   },
+   {
+    "channel": "__xpc_exec__",
+    "data": {
+     "id": "#2",
+     "handleName": "p1/echo",
+     "params": {
+      "n": 2
+     },
+     "ret": null
+    }
+   },
+   {
+    "channel": "__xpc_exec__",
+    "data": {
+     "id": "#3",
+     "handleName": "u1/echo",
+     "params": {
+      "n": 3
+     },
+     "ret": null
+    }
+   },
+   {
+    "channel": "__xpc_exec__",
+    "data": {
+     "id": "#4",
+     "handleName": "u1/echo",
+     "params": {
+      "n": 4
+     },
+     "ret": null
+    }
+   },
+   {
+    "channel": "__xpc_exec__",
+    "data": {
+     "id": "#5",
+     "handleName": "Notes/add",
+     "params": {
+      "text": "hi"
+     },
+     "ret": null
+    }
+   },
+   {
+    "channel": "__xpc_exec__",
+    "data": {
+     "id": "#6",
+     "handleName": "p1/echo",
+     "params": {
+      "n": 13
+     },
+     "ret": null
+    }
+   },
+   {
+    "channel": "__xpc_exec__",
+    "data": {
+     "id": "#7",
+     "handleName": "u1/echo",
+     "params": {
+      "n": 14
+     },
+     "ret": null
+    }
+   }
+  ],
+  "main→r1": [
+   {
+    "channel": "p1/echo",
+    "data": {
+     "id": "#1",
+     "handleName": "p1/echo",
+     "params": {
+      "n": 1
+     }
+    }
+   },
+   {
+    "channel": "p1/echo",
+    "data": {
+     "id": "#2",
+     "handleName": "p1/echo",
+     "params": {
+      "n": 2
+     }
+    }
+   },
+   {
+    "channel": "p1/echo",
+    "data": {
+     "id": "#3",
+     "handleName": "p1/echo",
+     "params": {
+      "n": 5
+     }
+    }
+   },
+   {
+    "channel": "p1/echo",
+    "data": {
+     "id": "#4",
+     "handleName": "p1/echo",
+     "params": {
+      "n": 12
+     }
+    }
+   },
+   {
+    "channel": "Notes/add",
+    "data": {
+     "id": "#5",
+     "handleName": "Notes/add",
+     "params": {
+      "text": "hi"
+     }
+    }
+   }
+  ],
+  "main→U1": [
+   {
+    "data": {
+     "type": "exec",
+     "handleName": "u1/echo",
+     "payload": {
+      "id": "#1",
+      "handleName": "u1/echo",
+      "params": {
+       "n": 3
+      }
+     }
+    }
+   },
+   {
+    "data": {
+     "type": "exec",
+     "handleName": "u1/echo",
+     "payload": {
+      "id": "#2",
+      "handleName": "u1/echo",
+      "params": {
+       "n": 4
+      }
+     }
+    }
+   },
+   {
+    "data": {
+     "type": "exec",
+     "handleName": "u1/echo",
+     "payload": {
+      "id": "#3",
+      "handleName": "u1/echo",
+      "params": {
+       "n": 6
+      }
+     }
+    }
+   },
+   {
+    "data": {
+     "type": "exec",
+     "handleName": "u1/echo",
+     "payload": {
+      "id": "#4",
+      "handleName": "u1/echo",
+      "params": {
+       "n": 7
+      }
+     }
+    }
+   },
+   {
+    "data": {
+     "type": "__xpc_finish__",
+     "payload": {
+      "id": "#5",
+      "handleName": "m/echo",
+      "ret": {
+       "from": "main",
+       "got": {
+        "n": 8
+       }
+      }
+     }
+    }
+   },
+   {
+    "data": {
+     "type": "exec",
+     "handleName": "u1/echo",
+     "payload": {
+      "id": "#6",
+      "handleName": "u1/echo",
+      "params": {
+       "n": 11
+      }
+     }
+    }
+   }
+  ],
+  "main→U2": [
+   {
+    "data": {
+     "type": "__xpc_finish__",
+     "payload": {
+      "id": "#1",
+      "handleName": "p1/echo",
+      "ret": {
+       "from": "p1",
+       "got": {
+        "n": 5
+       }
+      }
+     }
+    }
+   },
+   {
+    "data": {
+     "type": "__xpc_finish__",
+     "payload": {
+      "id": "#2",
+      "handleName": "u1/echo",
+      "ret": {
+       "from": "u1",
+       "got": {
+        "n": 6
+       }
+      }
+     }
+    }
+   },
+   {
+    "data": {
+     "type": "__xpc_finish__",
+     "payload": {
+      "id": "#3",
+      "handleName": "u1/echo",
+      "ret": {
+       "from": "u1",
+       "got": {
+        "n": 7
+       }
+      }
+     }
+    }
+   },
+   {
+    "data": {
+     "type": "exec",
+     "handleName": "u2/throw",
+     "payload": {
+      "id": "#4",
+      "handleName": "u2/throw",
+      "params": {
+       "n": 10
+      }
+     }
+    }
+   },
+   {
+    "data": {
+     "type": "__xpc_broadcast_dispatch__",
+     "payload": {
+      "id": "#5",
+      "handleName": "bus",
+      "params": {
+       "from": "p1"
+      }
+     }
+    }
+   },
+   {
+    "data": {
+     "type": "__xpc_broadcast_dispatch__",
+     "payload": {
+      "id": "#6",
+      "handleName": "bus",
+      "params": {
+       "from": "u1"
+      }
+     }
+    }
+   },
+   {
+    "data": {
+     "type": "__xpc_broadcast_dispatch__",
+     "payload": {
+      "id": "#7",
+      "handleName": "bus",
+      "params": {
+       "from": "main"
+      }
+     }
+    }
+   },
+   {
+    "data": {
+     "type": "exec",
+     "handleName": "p1/echo",
+     "payload": {
+      "id": "#8",
+      "handleName": "p1/echo",
+      "params": {
+       "n": 13
+      }
+     }
+    }
+   }
+  ],
+  "main→r2": [
+   {
+    "channel": "__xpc_broadcast_dispatch__",
+    "data": {
+     "id": "#1",
+     "handleName": "bus",
+     "params": {
+      "from": "p1"
+     }
+    }
+   },
+   {
+    "channel": "__xpc_broadcast_dispatch__",
+    "data": {
+     "id": "#2",
+     "handleName": "bus",
+     "params": {
+      "from": "u1"
+     }
+    }
+   },
+   {
+    "channel": "__xpc_broadcast_dispatch__",
+    "data": {
+     "id": "#3",
+     "handleName": "bus",
+     "params": {
+      "from": "main"
+     }
+    }
+   }
+  ]
+ },
+ "rets": [
+  {
+   "from": "p1",
+   "got": {
+    "n": 1
+   }
+  },
+  {
+   "from": "p1",
+   "got": {
+    "n": 2
+   }
+  },
+  {
+   "from": "u1",
+   "got": {
+    "n": 3
+   }
+  },
+  {
+   "from": "u1",
+   "got": {
+    "n": 4
+   }
+  },
+  {
+   "from": "p1",
+   "got": {
+    "n": 5
+   }
+  },
+  {
+   "from": "u1",
+   "got": {
+    "n": 6
+   }
+  },
+  {
+   "from": "u1",
+   "got": {
+    "n": 7
+   }
+  },
+  {
+   "from": "main",
+   "got": {
+    "n": 8
+   }
+  },
+  null,
+  null,
+  {
+   "from": "u1",
+   "got": {
+    "n": 11
+   }
+  },
+  {
+   "from": "p1",
+   "got": {
+    "n": 12
+   }
+  },
+  {
+   "added": "hi"
+  },
+  {
+   "from": "u2",
+   "got": {
+    "n": 13
+   }
+  },
+  null
+ ],
+ "got": [
+  [
+   "main",
+   {
+    "from": "p1"
+   }
+  ],
+  [
+   "u2",
+   {
+    "from": "p1"
+   }
+  ],
+  [
+   "p2",
+   {
+    "from": "p1"
+   }
+  ],
+  [
+   "main",
+   {
+    "from": "u1"
+   }
+  ],
+  [
+   "u2",
+   {
+    "from": "u1"
+   }
+  ],
+  [
+   "p2",
+   {
+    "from": "u1"
+   }
+  ],
+  [
+   "u2",
+   {
+    "from": "main"
+   }
+  ],
+  [
+   "p2",
+   {
+    "from": "main"
+   }
+  ]
+ ]
+}

@@ -67,6 +67,18 @@ if (BROADCAST_ONLY) {
     return { ok: true };
   });
 
+  // T14 / T15 (1.4.0): a direct handler — reached over a direct port after the first call.
+  xpcUtilityProcess.handle(`utility/${NAME}/directEcho`, async payload => ({ from: NAME, echoed: payload.params ?? null }), { direct: true });
+
+  // T16 (1.4.0): stream 1..n to every subscriber of harness/stream, then close.
+  xpcUtilityProcess.handle(`utility/${NAME}/stream`, async payload => {
+    const stream = await xpcUtilityProcess.openBroadcast('harness/stream');
+    const n = payload.params?.n ?? 50;
+    for (let i = 1; i <= n; i++) stream.send({ i });
+    stream.close();
+    return { sent: n };
+  });
+
   xpcUtilityProcess.handle(`utility/${NAME}/receipts`, async () => {
     const drained = receipts.slice();
     receipts.length = 0;

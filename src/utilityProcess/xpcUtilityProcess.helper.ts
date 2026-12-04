@@ -1,5 +1,6 @@
 import { Semaphore } from '@rig-lib/semaphore';
-import { XpcPayload } from '../shared/xpc.type';
+import { XpcBroadcastStream, XpcDirectStats, XpcHandleOptions, XpcPayload } from '../shared/xpc.type';
+import { XpcDirectClient, createXpcSession } from '../shared/xpcDirect.helper';
 import { generateXpcId } from './xpcId.helper';
 
 const XPC_REGISTER = '__xpc_register__';
@@ -8,29 +9,59 @@ const XPC_FINISH = '__xpc_finish__';
 const XPC_SUBSCRIBE = '__xpc_subscribe__';
 const XPC_BROADCAST = '__xpc_broadcast__';
 const XPC_BROADCAST_DISPATCH = '__xpc_broadcast_dispatch__';
+// 1.4.0 direct ports (docs/features/direct-port.md)
+const XPC_HELLO = '__xpc_hello__';
+const XPC_PORT = '__xpc_port__';
+const XPC_ROUTE = '__xpc_route__';
+const XPC_PEER_GONE = '__xpc_peer_gone__';
+const XPC_RESERVED_PREFIX = '__xpc_';
 
 type XpcHandler = (payload: XpcPayload) => Promise<any>;
 
 export interface XpcUtilityProcessApi {
-  handle: (handleName: string, handler: (payload: XpcPayload) => Promise<any>) => void;
+  handle: (handleName: string, handler: (payload: XpcPayload) => Promise<any>, options?: XpcHandleOptions) => void;
   removeHandle: (handleName: string) => void;
   send: (handleName: string, params?: any) => Promise<any>;
-  subscribe: (handleName: string, callback: (payload: XpcPayload) => void) => void;
+  subscribe: (handleName: string, callback: (payload: XpcPayload) => void, options?: XpcHandleOptions) => void;
   broadcast: (handleName: string, params?: any) => void;
+  openBroadcast: (handleName: string) => Promise<XpcBroadcastStream>;
+  getStats: () => XpcDirectStats;
 }
 
 /**
  * XpcUtilityProcess: runs in utility process.
  * Uses MessagePort for communication with main process.
  * Implements promisified send() using semaphore for async/await support.
+ * 1.4.0: direct ports to other processes for handlers / subscriptions declared `{ direct: true }`.
  */
 class XpcUtilityProcess implements XpcUtilityProcessApi {
   private port: any = null; // Electron.MessagePort in utility process
   private handlers = new Map<string, XpcHandler>();
   private pendingTasks = new Map<string, { semaphore: Semaphore; ret: any }>();
-  private pendingHandlers: Array<{ handleName: string; handler: XpcHandler }> = [];
+  private pendingHandlers: Array<{ handleName: string; handler: XpcHandler; direct: boolean }> = [];
   private subscriberCallbacks = new Map<string, (payload: XpcPayload) => void>();
-  private pendingSubscribers: Array<{ handleName: string; callback: (payload: XpcPayload) => void }> = [];
+  private pendingSubscribers: Array<{ handleName: string; callback: (payload: XpcPayload) => void; direct: boolean }> = [];
+  private resolveReady!: () => void;
+  /** Resolves when the port from main has arrived; openBroadcast() waits for it. */
+  private ready = new Promise<void>(resolve => {
+    this.resolveReady = resolve;
+  });
+  private direct = new XpcDirectClient({
+    sendViaMain: (handleName, params) => this.sendViaMain(handleName, params),
+    broadcastViaMain: (handleName, params, skip) => this.broadcastViaMain(handleName, params, skip),
+    getHandler: (handleName) => this.handlers.get(handleName),
+    getSubscriber: (handleName) => this.subscriberCallbacks.get(handleName),
+    // Electron's MessagePortMain has no onmessage: a port arrives fresh and gets exactly this one listener.
+    bindPort: (port, onData) => {
+      port.on('message', (event: any) => onData(event?.data));
+      port.start?.();
+    },
+    unbindPort: (port) => {
+      port.removeAllListeners?.('message');
+    },
+    generateId: generateXpcId,
+    tag: 'xpcUtilityProcess',
+  });
 
   /**
    * Initialize with a MessagePort from the main process.
@@ -41,48 +72,63 @@ class XpcUtilityProcess implements XpcUtilityProcessApi {
     this.setupListeners();
     // Must call start() to begin receiving messages on Electron's MessagePort
     this.port.start();
+
+    // Direct ports supported. Sent before any registration, so main knows before a `direct` register arrives.
+    this.port.postMessage({ type: XPC_HELLO, session: createXpcSession(), direct: 1 });
     
     // Register any pending handlers that were called before init
-    for (const { handleName, handler } of this.pendingHandlers) {
-      this.registerHandler(handleName, handler);
+    for (const { handleName, handler, direct } of this.pendingHandlers) {
+      this.registerHandler(handleName, handler, direct);
     }
     this.pendingHandlers = [];
 
     // Register any pending subscribers that were called before init
-    for (const { handleName, callback } of this.pendingSubscribers) {
-      this.registerSubscriber(handleName, callback);
+    for (const { handleName, callback, direct } of this.pendingSubscribers) {
+      this.registerSubscriber(handleName, callback, direct);
     }
     this.pendingSubscribers = [];
+    this.resolveReady();
   }
 
   /**
    * Register a handler for incoming messages with the given handleName.
    * When main process sends a message to this handleName, the handler executes
    * and the result is sent back via __xpc_finish__.
+   * `{ direct: true }` (1.4.0): later calls from other processes arrive over a direct port.
    */
-  handle(handleName: string, handler: XpcHandler): void {
+  handle(handleName: string, handler: XpcHandler, options?: XpcHandleOptions): void {
+    const direct = options?.direct === true;
+    if (direct && handleName.startsWith(XPC_RESERVED_PREFIX)) {
+      console.error(`[xpcUtilityProcess] "${handleName}" is reserved and cannot be registered direct`);
+      return;
+    }
     if (!this.port) {
       // Queue handler registration until port is initialized
-      this.pendingHandlers.push({ handleName, handler });
+      this.pendingHandlers.push({ handleName, handler, direct });
       return;
     }
 
-    this.registerHandler(handleName, handler);
+    this.registerHandler(handleName, handler, direct);
   }
 
-  private registerHandler(handleName: string, handler: XpcHandler): void {
+  private registerHandler(handleName: string, handler: XpcHandler, direct = false): void {
     // Remove existing handler to prevent stacking
     if (this.handlers.has(handleName)) {
       this.handlers.delete(handleName);
     }
 
     this.handlers.set(handleName, handler);
+    this.direct.serve(handleName, direct);
 
     // Notify main process about this registration
-    this.port?.postMessage({
-      type: XPC_REGISTER,
-      handleName,
-    });
+    this.port?.postMessage(
+      direct
+        ? { type: XPC_REGISTER, handleName, direct: true }
+        : {
+            type: XPC_REGISTER,
+            handleName,
+          }
+    );
   }
 
   /**
@@ -90,21 +136,28 @@ class XpcUtilityProcess implements XpcUtilityProcessApi {
    */
   removeHandle(handleName: string): void {
     this.handlers.delete(handleName);
+    this.direct.serve(handleName, false);
   }
 
   /**
    * Subscribe to a handleName. When another process broadcasts to this handleName,
    * the callback will be invoked with the full XpcPayload.
+   * `{ direct: true }` (1.4.0): an openBroadcast stream reaches this subscription over a direct port.
    */
-  subscribe(handleName: string, callback: (payload: XpcPayload) => void): void {
-    if (!this.port) {
-      this.pendingSubscribers.push({ handleName, callback });
+  subscribe(handleName: string, callback: (payload: XpcPayload) => void, options?: XpcHandleOptions): void {
+    const direct = options?.direct === true;
+    if (direct && handleName.startsWith(XPC_RESERVED_PREFIX)) {
+      console.error(`[xpcUtilityProcess] "${handleName}" is reserved and cannot be subscribed direct`);
       return;
     }
-    this.registerSubscriber(handleName, callback);
+    if (!this.port) {
+      this.pendingSubscribers.push({ handleName, callback, direct });
+      return;
+    }
+    this.registerSubscriber(handleName, callback, direct);
   }
 
-  private registerSubscriber(handleName: string, callback: (payload: XpcPayload) => void): void {
+  private registerSubscriber(handleName: string, callback: (payload: XpcPayload) => void, direct = false): void {
   // Overwrite is the intended semantics — it is what keeps a re-subscribing consumer from
   // accumulating listeners, which matters because there is deliberately no unsubscribe().
   // But it is silent, so TWO DIFFERENT consumers on one channel means the earlier one is
@@ -116,10 +169,14 @@ class XpcUtilityProcess implements XpcUtilityProcessApi {
       );
     }
     this.subscriberCallbacks.set(handleName, callback);
-    this.port?.postMessage({
-      type: XPC_SUBSCRIBE,
-      handleName,
-    });
+    this.port?.postMessage(
+      direct
+        ? { type: XPC_SUBSCRIBE, handleName, direct: true }
+        : {
+            type: XPC_SUBSCRIBE,
+            handleName,
+          }
+    );
   }
 
   /**
@@ -127,6 +184,10 @@ class XpcUtilityProcess implements XpcUtilityProcessApi {
    * Fire-and-forget: does not wait for subscriber responses.
    */
   broadcast(handleName: string, params?: any): void {
+    this.broadcastViaMain(handleName, params);
+  }
+
+  private broadcastViaMain(handleName: string, params: any, skip?: string[]): void {
     if (!this.port) {
       throw new Error('[xpcUtilityProcess] MessagePort not initialized. Call init() first.');
     }
@@ -137,18 +198,48 @@ class XpcUtilityProcess implements XpcUtilityProcessApi {
       params,
     };
 
-    this.port.postMessage({
-      type: XPC_BROADCAST,
-      payload,
-    });
+    // `skip`: only from an openBroadcast stream that reached some subscribers directly.
+    this.port.postMessage(
+      skip && skip.length > 0
+        ? { type: XPC_BROADCAST, payload, skip }
+        : {
+            type: XPC_BROADCAST,
+            payload,
+          }
+    );
   }
 
   /**
-   * Send a message to main process (or another registered handler) via MessagePort.
-   * Uses semaphore to block until the target finishes and returns the result.
+   * Open a broadcast stream (1.4.0). Waits for the port from main, then for the ports to the direct subscribers,
+   * so the stream's messages to each subscriber keep their order. Subscribers without `direct` still receive
+   * through main.
+   */
+  async openBroadcast(handleName: string): Promise<XpcBroadcastStream> {
+    await this.ready;
+    return this.direct.openBroadcast(handleName);
+  }
+
+  /** Direct-port tables of this process. */
+  getStats(): XpcDirectStats {
+    return this.direct.getStats();
+  }
+
+  /**
+   * Send a message to main process (or another registered handler) via MessagePort, or over a direct port once
+   * main has routed this name to a direct owner (1.4.0).
    * Returns the ret value from the target handler, or null.
    */
   async send(handleName: string, params?: any): Promise<any> {
+    if (!this.port) {
+      throw new Error('[xpcUtilityProcess] MessagePort not initialized. Call init() first.');
+    }
+    return this.direct.send(handleName, params);
+  }
+
+  /**
+   * The 1.3.1 send path: post __xpc_exec__ to main and block on a semaphore until __xpc_finish__.
+   */
+  private async sendViaMain(handleName: string, params?: any): Promise<any> {
     if (!this.port) {
       throw new Error('[xpcUtilityProcess] MessagePort not initialized. Call init() first.');
     }
@@ -229,6 +320,19 @@ class XpcUtilityProcess implements XpcUtilityProcessApi {
         if (cb) {
           try { cb(payload); } catch (_e) { /* ignore */ }
         }
+      }
+
+      // 1.4.0 direct ports: recognised on this same listener, no new listener on the main port.
+      if (type === XPC_PORT) {
+        this.direct.onPort(event.data.peer, event.ports?.[0]);
+      }
+
+      if (type === XPC_ROUTE) {
+        this.direct.onRoute(event.data);
+      }
+
+      if (type === XPC_PEER_GONE) {
+        this.direct.onPeerGone(event.data.peer);
       }
     });
   }

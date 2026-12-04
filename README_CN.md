@@ -231,6 +231,58 @@ class SettingsTable extends XpcMainHandler {
 
 库只报告是谁调用；这个调用方能做什么，由应用自己决定。渲染进程与工具进程里的 handler 拿不到调用方。
 
+## 直连端口（1.4.0）
+
+默认情况下每次 `send()`、`broadcast()` 都经过主进程，主进程要把数据解开再打包。handler 或订阅声明
+`{ direct: true }` 后，从第二次调用起改走两个进程之间的**直连端口**。调用方代码不变：`send()` 和 emitter 自己选路。
+
+```ts
+// 工具进程（或 preload）：handler 声明直连
+xpcUtilityProcess.handle('agentHost/hello', async ({ params }) => ({ text: `hello ${params.name}` }), { direct: true });
+
+// 类写法：preload、renderer、utility 三层都支持
+import { XpcUtilityProcessHandler, createXpcUtilityProcessEmitter } from 'electron-xpc/utilityProcess';
+export class IndexHost extends XpcUtilityProcessHandler {
+  constructor() { super({ direct: true }); }
+  async search(params: { query: string }) { return searchFiles(params.query); }
+}
+new IndexHost();
+
+// 调用方：代码不变
+const ret = await xpcRenderer.send('agentHost/hello', { name: 'Ral' });
+const index = createXpcUtilityProcessEmitter<IndexHost>('IndexHost'); // 在另一个工具进程里
+```
+
+**流式广播。** `openBroadcast(name)`（preload/renderer 与 utility 都有）在到直连订阅方的端口建好后返回
+`{ send, close }`，每个订阅方按顺序收到。没加 `direct` 的订阅方仍经主进程收到；每条消息每个订阅方只收一次。
+
+```ts
+xpcRenderer.subscribe('agentHost/stream', ({ params }) => append(params.text), { direct: true }); // 页面
+const stream = await xpcUtilityProcess.openBroadcast('agentHost/stream');                         // 工具进程
+stream.send({ text: 'Hel' });
+stream.send({ text: 'lo' });
+stream.close();
+```
+
+| 规则 | 行为 |
+|---|---|
+| 第一次调用 | 照旧经主进程；主进程给两个进程一条端口，并告诉调用方路由 |
+| 之后的调用 | 直连；但同一名字还有经主进程的调用没完成时不切换（保证顺序） |
+| 名字换了主人（任何地方第二次 `handle()`、`xpcMain.handle()`） | 撤回路由；已经在路上的调用收到 miss，改经主进程重发，只执行一次 |
+| 对方退出、窗口关闭或重载 | 对端关闭端口；等待中的直连调用返回 `null` |
+| 名字不存在、handler 抛错 | 返回 `null`，与经主进程一致 |
+| 主进程 handler、`getXpcCaller()` | 不走直连，不变 |
+| 子 frame | 不参与，照旧经主进程 |
+| 以 `__xpc_` 开头的名字 | 不能声明直连 |
+| 新旧版本混用 | 任何一方是 1.3.x，就全部经主进程 |
+
+`xpcCenter.init({ direct: false })` 整体关闭。`xpcCenter.getStats()` 返回 `relayed`（经主进程的调用数）、
+`relayedBroadcasts`、`ports`、`routes`、`peers`、`directNames`；`xpcRenderer.getStats()`、
+`xpcUtilityProcess.getStats()` 返回本进程的 `ports`、`routes`、`pending`、`viaMainPending`、`streams`。
+工具进程要用 `createUtilityProcess()` 启动才能参与。
+
+---
+
 ## 广播与订阅
 
 即发即忘（fire-and-forget）的一对多通知，用于事件驱动的通信。
@@ -583,6 +635,19 @@ Preload A / Web A               主进程                  Preload B / Web B
 
 ---
 
+## 1.4.0 变更
+
+直连端口（见《直连端口》）：`handle()` / `subscribe()` 以及 preload、renderer、utility 三层 handler 类
+（`super({ direct: true })`）支持 `{ direct: true }`；新增 `openBroadcast()`；`xpcCenter`、`xpcRenderer`、
+`xpcUtilityProcess` 新增 `getStats()`；`xpcCenter.init({ direct: false })` 整体关闭。工具进程新增导出
+`XpcUtilityProcessHandler`、`createXpcUtilityProcessEmitter`、`xpcIgnore`。
+
+不加 `direct` 时行为不变：线上消息与 1.3.1 逐字节相同（对照 1.3.1 构建录下的消息日志检查），与 1.3.x 双向互通，
+此时全部经主进程。1.4.0 的 preload、工具进程主动多发的消息只有 `__xpc_hello__`。preload 新增三个固定 ipc 监听
+（`__xpc_port__`、`__xpc_route__`、`__xpc_peer_gone__`），`handle()` / `removeHandle()` 拒绝这三个名字。
+
+---
+
 ## 1.3.1 变更
 
 任务结果不再把请求的 `params` 带回去。所有接收方只读 `id` 和 `ret`，主进程却要把带回来的那份再解码一遍：
@@ -622,8 +687,9 @@ Preload A / Web A               主进程                  Preload B / Web B
 ## 参与开发
 
 `yarn test:app` 会构建本包并启动 `test/` 下的手工 Electron 测试台，每个用例一个可点击按钮：
-十二种跨进程用例（工具进程出向、入向、广播自排除、生命周期），以及 T13 调用方上下文。
-`yarn test:unit` 用普通 Node 针对 `dist/` 运行调用方上下文测试（Electron 用桩替代，不开窗口）。
+十二种跨进程用例（工具进程出向、入向、广播自排除、生命周期）、T13 调用方上下文，以及 T14–T17 直连端口。
+`yarn test:unit` 用普通 Node 针对 `dist/` 逐个运行 `test/*.test.mjs`，每个文件一个进程（Electron 用桩替代，不开窗口；
+直连端口用真实的 `worker_threads` 端口）。`yarn test:mutants` 把构建产物按 14 种方式改坏，检查对应测试文件都能发现。
 
 ## 许可证
 
