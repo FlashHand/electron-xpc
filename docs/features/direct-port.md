@@ -1,6 +1,6 @@
 # Feature — direct ports between processes
 
-状态：已实现，待 Ral 跑 T 矩阵与决定发布 · Ral confirmed development 2026-12-04 18:40 · Target version `1.4.0`
+状态：已实现，T1–T17 实机 17/17 通过（2026-12-05），待 Ral 决定发布 · Ral confirmed development 2026-12-04 18:40 · Target version `1.4.0`
 
 Design (the contract): `overmind/areas/agent-runtime/xpc/direct-port.html` (#0–#6). This doc restates it as
 requirements and records the wire details the design left open.
@@ -91,7 +91,7 @@ round trip.
 | `test/directPort.test.mjs`, `test/directBroadcast.test.mjs`, `test/directScenarios.test.mjs`, `test/wireCompat.test.mjs` green (Electron stubbed, ports are `worker_threads` `MessageChannel`) | command output |
 | every key case has a negative control: `test/support/mutants.mjs` breaks the built bundle one way at a time and the matching test file fails | runner output |
 | `yarn build`, `npx tsc --noEmit` exit 0 | command output |
-| T14–T17 direct cases in the harness | written; **run by Ral** (`yarn test:auto`) |
+| T14–T17 direct cases in the harness | `yarn test:auto` 17/17, 2026-12-05 (xpc-012) |
 
 ## Not in scope
 
