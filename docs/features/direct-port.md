@@ -1,6 +1,6 @@
 # Feature — direct ports between processes
 
-状态：已实现，T1–T17 实机 17/17 通过（2026-12-05），待 Ral 决定发布 · Ral confirmed development 2026-12-04 18:40 · Target version `1.4.0`
+状态：已发布 `1.4.0`（npm，2026-12-05），T1–T17 实机 17/17 通过 · Ral confirmed development 2026-12-04 18:40 · Target version `1.4.0`
 
 Design (the contract): `overmind/areas/agent-runtime/xpc/direct-port.html` (#0–#6). This doc restates it as
 requirements and records the wire details the design left open.

@@ -15,7 +15,7 @@ Feature: [../features/direct-port.md](../features/direct-port.md) · design
 
 The five tasks change one control plane and share one test world, so they are developed in order on
 `main` and verified together by one independent read-only review. Not done by the agent: the Electron
-`npm publish` (Ral's call). Harness T1–T17: 17/17 on 2026-12-05.
+nothing. Harness T1–T17: 17/17 on 2026-12-05; published to npm the same day (Ral: 「发」).
 
 ## Previous sprint — caller context (`1.3.0`)
 
