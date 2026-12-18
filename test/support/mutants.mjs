@@ -42,7 +42,7 @@ const MUTANTS = [
   { id: 'M26', what: 'kill() lets child.kill() throw after exit', in: ['main'], from: '    try {\n      return child.kill();\n    } catch (_e) {\n      return false;\n    }', to: '    return child.kill();', test: 'utilityExit' },
   // added in 1.4.2 (docs/issues/renderer-isolation.md)
   { id: 'M27', what: '#1 a page may take over a main- or utility-owned name again', in: ['main'], from: 'if (existing != null && (existing.type === "main" || existing.type === "port")) {', to: 'if (false) {', test: 'rendererIsolation' },
-  { id: 'M28', what: '#1 a live utility may take over another utility\'s name', in: ['main'], from: 'if (existing != null && (existing.type === "main" || existing.type === "port" && existing.id !== portId && this.port2Map.has(existing.id))) {', to: 'if (existing != null && existing.type === "main") {', test: 'rendererIsolation' },
+  { id: 'M28', what: '#1 a live utility may take over another utility\'s name', in: ['main'], from: 'if (existing != null && existing.type === "port" && existing.id !== portId && this.port2Map.has(existing.id)) {', to: 'if (false) {', test: 'rendererIsolation' },
   { id: 'M29', what: '#2 main does not enforce mainOnly', in: ['main'], from: 'if (caller.type !== "main" && this.mainOnlyNames.get(handleName) === entry.id) {', to: 'if (false) {', test: 'rendererIsolation' },
   { id: 'M30', what: '#2 the utility does not enforce mainOnly', in: ['utilityProcess'], from: 'const refused = this.mainOnly.has(handleName) && caller !== void 0 && caller.type !== "main";', to: 'const refused = false;', test: 'rendererIsolation' },
   { id: 'M31', what: '#2 main sends no caller with a forward', in: ['main'], from: 'caller: wireCaller(caller)', to: 'caller: void 0', test: 'rendererIsolation' },
@@ -50,8 +50,10 @@ const MUTANTS = [
   { id: 'M33', what: '#2 mainOnly may still be declared direct', in: ['utilityProcess'], from: 'let direct = options?.direct === true && !mainOnly;', to: 'let direct = options?.direct === true;', test: 'rendererIsolation' },
   { id: 'M34', what: '#3 any page may settle a task forwarded to a page', in: ['main'], from: 'if (task && task.targetWebContentsId !== void 0 && task.targetWebContentsId === event.sender?.id) {', to: 'if (task) {', test: 'rendererIsolation' },
   { id: 'M35', what: '#3 any utility may settle a task forwarded to a utility', in: ['main'], from: 'if (task && (portId === void 0 || task.targetPortId === portId)) {', to: 'if (task) {', test: 'rendererIsolation' },
-  { id: 'M36', what: '#3 a page may settle a task forwarded to a utility (target not recorded)', in: ['main'], from: 'task.targetWebContentsId = entry.id;', to: '', test: 'rendererIsolation' },
+  { id: 'M36', what: '#3 forwards to a page record no target, so no finish settles them (not even the target\'s own)', in: ['main'], from: 'task.targetWebContentsId = entry.id;', to: '', test: 'rendererIsolation' },
   { id: 'M37', what: '#2 main may give a mainOnly name a direct route', in: ['main'], from: 'this.claim(handleName, key, direct && !mainOnly && key !== null);', to: 'this.claim(handleName, key, direct && key !== null);', test: 'rendererIsolation' },
+  { id: 'M38', what: '#1 a refused utility never takes the name when the owner leaves', in: ['main'], from: 'const next = waiting?.pop();', to: 'const next = void 0;', test: 'rendererIsolation' },
+  { id: 'M39', what: '#1 a waiting claim outlives its utility', in: ['main'], from: 'const kept = waiting.filter((claim) => claim.portId !== portId && this.port2Map.has(claim.portId));', to: 'const kept = waiting;', test: 'rendererIsolation' },
 ];
 
 const only = new Set(process.argv.slice(2));

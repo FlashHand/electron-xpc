@@ -213,6 +213,11 @@ var XpcCenter = class {
     this.mainSubscriberCallbacks = /* @__PURE__ */ new Map();
     /** handleName → portId of the utility that registered it `mainOnly` (1.4.2): only main may call it. */
     this.mainOnlyNames = /* @__PURE__ */ new Map();
+    /**
+     * handleName → utilities whose registration was refused because another live utility owns the name (1.4.2), oldest first.
+     * When the owner leaves, the newest live one takes the name: "fork the replacement, then end the old one" keeps working.
+     */
+    this.waitingClaims = /* @__PURE__ */ new Map();
     // ── direct ports (1.4.0). Peer keys: `r:<webContentsId>#<session>` and `u:<portId>`. ──
     this.directEnabled = true;
     this.relayed = 0;
@@ -258,6 +263,7 @@ var XpcCenter = class {
   registerMainHandler(handleName) {
     this.registry.set(handleName, { type: "main", id: 0 });
     this.mainOnlyNames.delete(handleName);
+    this.waitingClaims.delete(handleName);
     this.claim(handleName, null, false);
   }
   /**
@@ -293,8 +299,15 @@ var XpcCenter = class {
    */
   registerPortHandler(handleName, portId, direct = false, mainOnly = false) {
     const existing = this.registry.get(handleName);
-    if (existing != null && (existing.type === "main" || existing.type === "port" && existing.id !== portId && this.port2Map.has(existing.id))) {
-      console.error(`[xpcCenter] refused: utility ${portId} tried to register "${handleName}", which ${existing.type === "main" ? "main" : `utility ${existing.id}`} owns`);
+    if (existing != null && existing.type === "main") {
+      console.error(`[xpcCenter] refused: utility ${portId} tried to register "${handleName}", which main owns`);
+      return false;
+    }
+    if (existing != null && existing.type === "port" && existing.id !== portId && this.port2Map.has(existing.id)) {
+      const waiting = (this.waitingClaims.get(handleName) ?? []).filter((claim) => claim.portId !== portId);
+      waiting.push({ portId, direct, mainOnly });
+      this.waitingClaims.set(handleName, waiting);
+      console.error(`[xpcCenter] refused for now: utility ${portId} tried to register "${handleName}", which utility ${existing.id} owns; it takes the name when that utility leaves`);
       return false;
     }
     this.registry.set(handleName, { type: "port", id: portId });
@@ -329,13 +342,20 @@ var XpcCenter = class {
       this.portIdByPort.delete(port2);
     }
     this.port2Map.delete(portId);
+    const freed = [];
     for (const [handleName, entry] of [...this.registry.entries()]) {
       if (entry.type === "port" && entry.id === portId) {
         this.registry.delete(handleName);
+        freed.push(handleName);
       }
     }
     for (const [handleName, owner] of [...this.mainOnlyNames.entries()]) {
       if (owner === portId) this.mainOnlyNames.delete(handleName);
+    }
+    for (const [handleName, waiting] of [...this.waitingClaims.entries()]) {
+      const kept = waiting.filter((claim) => claim.portId !== portId && this.port2Map.has(claim.portId));
+      if (kept.length === 0) this.waitingClaims.delete(handleName);
+      else this.waitingClaims.set(handleName, kept);
     }
     for (const [handleName, list] of [...this.subscribers.entries()]) {
       const kept = list.filter((sub) => !(sub.type === "port" && sub.id === portId));
@@ -354,10 +374,23 @@ var XpcCenter = class {
     if (this.utilityPeers.delete(portId)) {
       this.peerLeft(utilityKey(portId));
     }
+    for (const handleName of freed) {
+      const waiting = this.waitingClaims.get(handleName);
+      const next = waiting?.pop();
+      if (waiting != null && waiting.length === 0) this.waitingClaims.delete(handleName);
+      if (next != null && !this.registry.has(handleName)) {
+        this.registerPortHandler(handleName, next.portId, next.direct, next.mainOnly);
+      }
+    }
   }
   /**
    * Handle finish message from utility process.
    * Called by xpcMain when utility process sends XPC_FINISH.
+   */
+  /**
+   * Settle a task with a utility's answer. Pass the utility's `portId` (createUtilityProcess does): then only the utility the task
+   * was forwarded to can settle it. Without it, any pending task is settled as in 1.4.1 — do not call it that way for messages a
+   * utility sent.
    */
   handleUtilityFinish(payload, portId) {
     const task = this.pendingTasks.get(payload.id);

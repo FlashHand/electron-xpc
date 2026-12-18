@@ -101,6 +101,11 @@ declare class XpcCenter {
     private mainSubscriberCallbacks;
     /** handleName → portId of the utility that registered it `mainOnly` (1.4.2): only main may call it. */
     private mainOnlyNames;
+    /**
+     * handleName → utilities whose registration was refused because another live utility owns the name (1.4.2), oldest first.
+     * When the owner leaves, the newest live one takes the name: "fork the replacement, then end the old one" keeps working.
+     */
+    private waitingClaims;
     private directEnabled;
     private relayed;
     private relayedBroadcasts;
@@ -167,6 +172,11 @@ declare class XpcCenter {
     /**
      * Handle finish message from utility process.
      * Called by xpcMain when utility process sends XPC_FINISH.
+     */
+    /**
+     * Settle a task with a utility's answer. Pass the utility's `portId` (createUtilityProcess does): then only the utility the task
+     * was forwarded to can settle it. Without it, any pending task is settled as in 1.4.1 — do not call it that way for messages a
+     * utility sent.
      */
     handleUtilityFinish(payload: XpcPayload, portId?: string): void;
     /**

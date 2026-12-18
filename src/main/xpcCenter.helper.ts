@@ -79,6 +79,11 @@ class XpcCenter {
   private mainSubscriberCallbacks = new Map<string, (payload: XpcPayload) => void>();
   /** handleName → portId of the utility that registered it `mainOnly` (1.4.2): only main may call it. */
   private mainOnlyNames = new Map<string, string>();
+  /**
+   * handleName → utilities whose registration was refused because another live utility owns the name (1.4.2), oldest first.
+   * When the owner leaves, the newest live one takes the name: "fork the replacement, then end the old one" keeps working.
+   */
+  private waitingClaims = new Map<string, Array<{ portId: string; direct: boolean; mainOnly: boolean }>>();
 
   // ── direct ports (1.4.0). Peer keys: `r:<webContentsId>#<session>` and `u:<portId>`. ──
   private directEnabled = true;
@@ -127,6 +132,7 @@ class XpcCenter {
   registerMainHandler(handleName: string): void {
     this.registry.set(handleName, { type: 'main', id: 0 });
     this.mainOnlyNames.delete(handleName);
+    this.waitingClaims.delete(handleName);
     // Main handlers never go direct; taking a name over withdraws the old owner's routes.
     this.claim(handleName, null, false);
   }
@@ -167,8 +173,15 @@ class XpcCenter {
     // 1.4.2: a name main owns, or a name another live utility owns, is not taken over (docs/issues/renderer-isolation.md #1).
     // The same utility registering again keeps working; a utility that exited has had its names removed already.
     const existing = this.registry.get(handleName);
-    if (existing != null && (existing.type === 'main' || (existing.type === 'port' && existing.id !== portId && this.port2Map.has(existing.id as string)))) {
-      console.error(`[xpcCenter] refused: utility ${portId} tried to register "${handleName}", which ${existing.type === 'main' ? 'main' : `utility ${existing.id}`} owns`);
+    if (existing != null && existing.type === 'main') {
+      console.error(`[xpcCenter] refused: utility ${portId} tried to register "${handleName}", which main owns`);
+      return false;
+    }
+    if (existing != null && existing.type === 'port' && existing.id !== portId && this.port2Map.has(existing.id as string)) {
+      const waiting = (this.waitingClaims.get(handleName) ?? []).filter(claim => claim.portId !== portId);
+      waiting.push({ portId, direct, mainOnly });
+      this.waitingClaims.set(handleName, waiting);
+      console.error(`[xpcCenter] refused for now: utility ${portId} tried to register "${handleName}", which utility ${existing.id} owns; it takes the name when that utility leaves`);
       return false;
     }
     this.registry.set(handleName, { type: 'port', id: portId });
@@ -209,13 +222,20 @@ class XpcCenter {
     this.port2Map.delete(portId);
 
     // Snapshot before mutating: deleting while iterating a Map is unsafe.
+    const freed: string[] = [];
     for (const [handleName, entry] of [...this.registry.entries()]) {
       if (entry.type === 'port' && entry.id === portId) {
         this.registry.delete(handleName);
+        freed.push(handleName);
       }
     }
     for (const [handleName, owner] of [...this.mainOnlyNames.entries()]) {
       if (owner === portId) this.mainOnlyNames.delete(handleName);
+    }
+    for (const [handleName, waiting] of [...this.waitingClaims.entries()]) {
+      const kept = waiting.filter(claim => claim.portId !== portId && this.port2Map.has(claim.portId));
+      if (kept.length === 0) this.waitingClaims.delete(handleName);
+      else this.waitingClaims.set(handleName, kept);
     }
 
     for (const [handleName, list] of [...this.subscribers.entries()]) {
@@ -239,11 +259,26 @@ class XpcCenter {
     if (this.utilityPeers.delete(portId)) {
       this.peerLeft(utilityKey(portId));
     }
+
+    // 1.4.2: a name this utility owned goes to the newest live utility that asked for it while it was owned.
+    for (const handleName of freed) {
+      const waiting = this.waitingClaims.get(handleName);
+      const next = waiting?.pop();
+      if (waiting != null && waiting.length === 0) this.waitingClaims.delete(handleName);
+      if (next != null && !this.registry.has(handleName)) {
+        this.registerPortHandler(handleName, next.portId, next.direct, next.mainOnly);
+      }
+    }
   }
 
   /**
    * Handle finish message from utility process.
    * Called by xpcMain when utility process sends XPC_FINISH.
+   */
+  /**
+   * Settle a task with a utility's answer. Pass the utility's `portId` (createUtilityProcess does): then only the utility the task
+   * was forwarded to can settle it. Without it, any pending task is settled as in 1.4.1 — do not call it that way for messages a
+   * utility sent.
    */
   handleUtilityFinish(payload: XpcPayload, portId?: string): void {
     const task = this.pendingTasks.get(payload.id);

@@ -667,12 +667,14 @@ Renderer isolation (not published yet). No API removed, no required option; code
 - **Owners are protected.** A renderer or another utility can no longer register a name main or a live utility owns; the
   attempt is refused and logged. Register each name only in the process that runs it: a name `xpcMain.handle` owns cannot later
   move to a renderer or utility. Renderer-over-renderer, re-registration by the same page or utility, and a restarted
-  utility taking its predecessor's names work as before.
+  utility taking its predecessor's names work as before. Two utilities registering one name: the first keeps it, the other
+  waits and takes it when the first exits — so you can fork a replacement before ending the old one. Call a utility only
+  after it says it is ready: in the gap after an exit, a name nobody waits for is free.
 - **Utility handlers see their caller.** `import { getXpcCaller } from 'electron-xpc/utilityProcess'` — read it at handler entry:
   `{ type: 'main', via: 'main' }`, `{ type: 'renderer', via, webContentsId, processId?, frameId? }` or
   `{ type: 'utility', via, portId }`; `undefined` outside a call, or when main is older than 1.4.2.
 - **`mainOnly`.** `xpcUtilityProcess.handle(name, fn, { mainOnly: true })` or `super({ mainOnly: true })`: only main may call it;
-  a renderer or another utility gets `null` and the handler does not run. Never direct.
+  a renderer or another utility gets `null` and the handler does not run. Never direct. Needs main ≥ 1.4.2 to be enforced.
 - **Finishes come from the target only.** A task forwarded to a renderer or utility is settled only by that process.
 
 ## Changes in 1.4.1

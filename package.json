@@ -1,7 +1,7 @@
 {
   "name": "electron-xpc",
   "version": "1.4.2",
-  "version_code": "261218161729",
+  "version_code": "261218163411",
   "description": "Type-safe cross-process communication for Electron (main ↔ preload ↔ renderer ↔ utility process)",
   "exports": {
     "./main": {

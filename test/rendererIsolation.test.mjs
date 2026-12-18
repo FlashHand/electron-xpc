@@ -63,12 +63,59 @@ test('#1 a page or another live utility cannot take over a utility\'s name; afte
   await settle();
   assert.equal(await within(world.main.xpcMain.send('u/x'), T, 'main → u/x'), 'owner');
   assert.equal(await within(page.xpc.send('u/x'), T, 'page → u/x'), 'owner');
+  rival.exit(); // a waiting claim leaves with its utility
   owner.exit();
   await settle();
+  assert.equal(await within(world.main.xpcMain.send('u/x'), T, 'owner gone, nobody waiting'), null);
   const restarted = world.createUtility({ name: 'Restarted' });
   restarted.xpc.handle('u/x', async () => 'restarted');
   await settle();
   assert.equal(await within(world.main.xpcMain.send('u/x'), T, 'after restart'), 'restarted');
+});
+
+test('#1 fork the replacement, then end the old one: the refused utility takes the name when the owner leaves (newest live claim wins)', async (t) => {
+  const world = open(t);
+  const errors = captureErrors(t);
+  const old = world.createUtility({ name: 'Old' });
+  old.xpc.handle('u/svc', async () => 'old', { direct: true });
+  await settle();
+  const older = world.createUtility({ name: 'Older' });
+  const newer = world.createUtility({ name: 'Newer' });
+  const dead = world.createUtility({ name: 'Dead' });
+  older.xpc.handle('u/svc', async () => 'older');
+  newer.xpc.handle('u/svc', async () => 'newer', { direct: true });
+  dead.xpc.handle('u/svc', async () => 'dead');
+  await settle();
+  assert.equal(await within(world.main.xpcMain.send('u/svc'), T, 'owner still answers'), 'old');
+  assert.ok(errors.some((line) => line.includes('refused for now') && line.includes('u/svc')), 'the wait is logged');
+  dead.exit(); // the newest claim leaves before the owner does
+  await settle();
+  old.exit();
+  await settle();
+  assert.equal(await within(world.main.xpcMain.send('u/svc'), T, 'handed over'), 'newer');
+  const page = world.createPage();
+  assert.equal(await within(page.xpc.send('u/svc'), T, 'page, through main'), 'newer');
+  await settle();
+  assert.equal(await within(page.xpc.send('u/svc'), T, 'page, direct'), 'newer');
+  assert.equal(page.xpc.getStats().routes, 1, 'the handed-over claim kept its direct option');
+  newer.exit();
+  await settle();
+  assert.equal(await within(world.main.xpcMain.send('u/svc'), T, 'next in line'), 'older');
+});
+
+test('#1 a waiting claim does not outlive main taking the name', async (t) => {
+  const world = open(t);
+  captureErrors(t);
+  const owner = world.createUtility();
+  const waiter = world.createUtility();
+  owner.xpc.handle('u/m', async () => 'owner');
+  await settle();
+  waiter.xpc.handle('u/m', async () => 'waiter');
+  await settle();
+  world.main.xpcMain.handle('u/m', async () => 'main');
+  owner.exit();
+  await settle();
+  assert.equal(await within(world.main.xpcMain.send('u/m'), T, 'main keeps it'), 'main');
 });
 
 test('#1 unchanged: the same page or utility registering again, pages overwriting pages, a utility or main taking a page\'s name', async (t) => {

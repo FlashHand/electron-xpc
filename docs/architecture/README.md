@@ -238,7 +238,7 @@ self-exclusion and broadcast. See
 | Utility subscribes | subscriber entry appended; registry untouched |
 | Utility exits or is killed | port closed (exit too, since 1.4.1) and removed; nothing it posted runs in main afterwards; every registry entry and subscriber entry for that portId removed; every pending task targeting that portId settled with `null`; its direct pairs, routes and names dropped and `__xpc_peer_gone__` sent to its partners |
 | Preload hello with a new session (reload, navigation), renderer destroyed or crashed | the old peer key leaves: pairs, routes, direct names and direct subscriptions dropped, `__xpc_peer_gone__` to partners. Registry and subscriber entries keyed by webContentsId stay as in 1.3.1 |
-| `handle()` on an already-owned name | ownership transfers to the new claimant (logged) — unless main or another live utility owns it and the claimant is a renderer or utility: refused, logged (1.4.2) |
+| `handle()` on an already-owned name | ownership transfers to the new claimant (logged) — unless main or another live utility owns it and the claimant is a renderer or utility: refused, logged (1.4.2). A utility refused because another utility owns the name waits: when the owner leaves, the newest live waiting utility takes the name |
 | Renderer destroyed | *not currently cleaned up* — see [plan/backlog.md](../plan/backlog.md) |
 
 ## Caller context (main-process handlers)
@@ -257,7 +257,8 @@ Since `1.3.0` ([feature](../features/caller-context.md)). `xpcCenter.execAs(call
 live `frame`: Electron keeps one `WebFrameMain` per frame and moves it to the new document on a cross-origin
 navigation, and throws on access once the render frame is disposed.
 
-Calls forwarded to a renderer or utility handler carry no caller: the wire protocol is unchanged.
+Calls forwarded to a renderer handler carry no caller. Since 1.4.2 a call forwarded to a utility carries an optional
+`caller` (ids only), which the utility reads with its own `getXpcCaller()`; older utilities ignore it.
 
 ## Public API surface
 
