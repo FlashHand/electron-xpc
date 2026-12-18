@@ -665,9 +665,10 @@ Main Process (xpcMain)
 A utility process that exits on its own (crash, `process.exit`) no longer keeps delivering what it posted just before
 dying: on `exit`, main now closes that process's port as well as dropping its routes, and runs nothing that arrives
 from it afterwards. Before, under a busy main process, calls posted by a child that had already exited still ran main
-handlers. `kill()` and `exit` are safe in any order and any number of times (`kill()` after exit returns `false`,
-never throws), so calling `kill()` from your own `exit` listener keeps working. No API, option or message change;
-pending calls to the dead process still resolve `null`.
+handlers. `kill()` and `exit` are safe in any order and any number of times (`kill()` after exit returns `false` as
+before and never throws), so calling `kill()` from your own `exit` listener keeps working. No API, option or message change;
+pending calls to the dead process still resolve `null`. A message a child posts right before `process.exit()` can be dropped
+if main sees the exit first: `await` its reply before exiting when it matters.
 
 ---
 

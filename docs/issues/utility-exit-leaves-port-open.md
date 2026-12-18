@@ -1,6 +1,6 @@
 # Issue — a utility process that exits on its own keeps delivering its last messages to main
 
-状态：已修复（xpc-013，2026-12-18）· Severity P1 · Found 2026-12-17 (agent-host evaluation round 6, PD14) · Affects `1.2.0`–`1.4.0` · Fixed in `1.4.1`
+状态：已修复（xpc-013，2026-12-18，已发布 `1.4.1`）· Severity P1 · Found 2026-12-17 (agent-host evaluation round 6, PD14) · Affects `1.2.0`–`1.4.0` · Fixed in `1.4.1`
 
 ## Symptom
 
@@ -50,5 +50,6 @@ their own `exit` listener (Dozin does) keep working: that call is now a no-op on
 | no handler run for a message delivered after `exit` | `test/utilityExit.test.mjs` (stubbed Electron, real `worker_threads` ports); negative control: the 1.4.0 exit handler makes it fail |
 | kill / exit in any order, repeated, never throws | same file |
 | pending task to the dead process resolves `null` | same file |
-| real Electron: 20 forks that post 100 calls each and `process.exit(1)` → 0 handler runs after `exit` | harness T18 (`yarn test:auto`) |
+| real Electron: 20 forks that post 100 calls each and `process.exit(1)` while main is busy 300 ms after each fork → 0 handler runs after `exit` | harness T18 (`yarn test:auto`): 1.4.0 → 1200 of 2000 calls after exit (T18 FAIL), 1.4.1 → 0 (18/18) |
+| windowless storm, `electron test/main.js --storm --runs=20 --count=500 --block=<ms>` | 1.4.0: block 0 → 175 late, 50 → 0, 300 → 9000 late of 10000; 1.4.1: 0 late in all, two runs each |
 | no regression | every `test/*.test.mjs`, mutants, T1–T17 |

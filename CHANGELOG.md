@@ -6,7 +6,9 @@
   On exit main unregisters the process and closes its port; messages delivered afterwards are dropped; a call that
   was running when the child exited does not post its result to the closed port.
   ([issue](docs/issues/utility-exit-leaves-port-open.md))
-- `kill()` / `exit` are idempotent in any order; `kill()` after exit returns `false` instead of throwing.
+- `kill()` / `exit` are idempotent in any order; `kill()` after exit returns `false` (as before) and never throws.
+- A message a child posts right before `process.exit()` can now be dropped if main sees the exit first: wait for the reply
+  (`await send(...)`) before exiting when it matters.
 - No API, option or wire change. Fully compatible with 1.4.0 callers.
 
 ## 1.4.0 — 2026-12-05

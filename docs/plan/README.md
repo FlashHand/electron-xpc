@@ -4,7 +4,7 @@
 
 | Task | Scope | depends-on | Status |
 |---|---|---|---|
-| [xpc-013](tasks/xpc-013.md) | utility exit closes the port; nothing from a dead child runs in main | xpc-012 | in-progress |
+| [xpc-013](tasks/xpc-013.md) | utility exit closes the port; nothing from a dead child runs in main | xpc-012 | done · published `1.4.1` |
 
 Issue: [../issues/utility-exit-leaves-port-open.md](../issues/utility-exit-leaves-port-open.md). Ral approved the fix and the npm
 publish on 2026-12-18 12:33.

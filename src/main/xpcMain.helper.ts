@@ -206,6 +206,7 @@ export function createUtilityProcess(options: UtilityProcessOptions): XpcUtility
   const kill = (): boolean => {
     // Shut down before killing so pending callers settle immediately rather than waiting for the 'exit'
     // event. Safe in any order and any number of times: kill() after exit, exit after kill(), kill() twice.
+    // Electron's child.kill() returns false for a process that is gone; the catch only guards against it throwing.
     shutdown();
     try {
       return child.kill();
