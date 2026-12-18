@@ -1,6 +1,15 @@
 # Delivery plan
 
-## Current sprint — direct ports (`1.4.0`)
+## Current sprint — utility exit fix (`1.4.1`)
+
+| Task | Scope | depends-on | Status |
+|---|---|---|---|
+| [xpc-013](tasks/xpc-013.md) | utility exit closes the port; nothing from a dead child runs in main | xpc-012 | in-progress |
+
+Issue: [../issues/utility-exit-leaves-port-open.md](../issues/utility-exit-leaves-port-open.md). Ral approved the fix and the npm
+publish on 2026-12-18 12:33.
+
+## Previous sprint — direct ports (`1.4.0`)
 
 Feature: [../features/direct-port.md](../features/direct-port.md) · design
 `overmind/areas/agent-runtime/xpc/direct-port.html` · Ral confirmed development 2026-12-04 18:40

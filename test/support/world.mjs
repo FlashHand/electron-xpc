@@ -332,13 +332,14 @@ export const createWorld = ({ direct, dropHello = false, log = null, mainDist = 
   const createUtility = ({ name = `U${nextUtility}`, dist = DIST } = {}) => {
     nextUtility++;
     const handle = main.createUtilityProcess({ modulePath: `/fake/${name}.js` });
-    lastChannel.port2.label = `main→${name}`;
+    const mainPort = lastChannel.port2; // main's end of the link (MessagePortMain)
+    mainPort.label = `main→${name}`;
     const child = children.at(-1);
     const linkPort = child.initPort; // port1, the utility's end of its link to main
     linkPort.label = `${name}→main`;
     const instance = loadFresh(path.join(dist, 'utilityProcess/index.js'), {});
     instance.xpcUtilityProcess.init(linkPort);
-    const utility = { name, handle, child, linkPort, instance, alive: true };
+    const utility = { name, handle, child, linkPort, mainPort, instance, alive: true };
     Object.defineProperty(utility, 'xpc', { get: () => instance.xpcUtilityProcess });
     /** The process exits (crash or normal exit): its link closes, main hears 'exit'. */
     utility.exit = () => {
@@ -347,6 +348,15 @@ export const createWorld = ({ direct, dropHello = false, log = null, mainDist = 
       linkPort.removeAllListeners('message');
       linkPort.close();
       child.emit('exit', 0);
+    };
+    /**
+     * The process dies without closing anything: what it posted is still queued for main, and main hears 'exit' before
+     * those messages are delivered (1.4.1, docs/issues/utility-exit-leaves-port-open.md).
+     */
+    utility.crash = (code = 1) => {
+      if (!utility.alive) return;
+      utility.alive = false;
+      child.emit('exit', code);
     };
     utilities.push(utility);
     return utility;

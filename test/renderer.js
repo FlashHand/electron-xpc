@@ -374,6 +374,21 @@ const CASES = [
       return `main ${JSON.stringify(s)} · renderer ${JSON.stringify(mine)}`;
     },
   },
+  {
+    id: 'T18',
+    group: 'utility exit (1.4.1)',
+    title: '20 utilities post 100 calls, exit (busy main)',
+    run: async () => {
+      // blockMs: main is busy right after each fork, so the calls and the exit queue up together (1.4.0 ran 9000 of 10000 after exit this way).
+      const r = await xpc.send('harness/exitStorm', { runs: 20, count: 100, blockMs: 300 });
+      if (!r) fail('harness/exitStorm returned nothing');
+      expectEqual(r.late, 0, 'main handler runs after the exit event');
+      const threw = r.perRun.filter(p => p.killThrew).length;
+      expectEqual(threw, 0, 'kill() after exit threw');
+      const codes = [...new Set(r.perRun.map(p => p.code))].join(',');
+      return `${r.runs} runs: ${r.before} calls handled before exit, ${r.late} after; exit codes ${codes}; kill() after exit never threw`;
+    },
+  },
 ];
 
 // ------------------------------------------------------------------------- view

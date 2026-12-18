@@ -93,6 +93,60 @@ xpcMain.handle('harness/whoCalledFromMain', async () => xpcMain.send('harness/wh
 /** T14–T17 (1.4.0): main's direct-port counters. This call itself is counted in relayed. */
 xpcMain.handle('harness/stats', async () => xpcCenter.getStats());
 
+/**
+ * T18 (1.4.1): fork `runs` utility processes one after another; each posts `count` calls to harness/stormHit and exits.
+ * A hit counts as late when it starts after this file's own 'exit' listener has run — that listener is added after
+ * createUtilityProcess's, so "late" means "after the library has seen the exit".
+ */
+const storm = { exited: new Set(), before: 0, late: 0 };
+xpcMain.handle('harness/stormHit', async payload => {
+  if (storm.exited.has(payload.params?.run)) storm.late++;
+  else storm.before++;
+  return null;
+});
+xpcMain.handle('harness/exitStorm', async payload => {
+  const runs = payload.params?.runs ?? 20;
+  const count = payload.params?.count ?? 100;
+  // Block main's event loop right after each fork, so the child's calls and its 'exit' queue up together — the
+  // condition under which a 1.4.0 main ran calls after the exit (busy main process, agent-host evaluation PD14).
+  const blockMs = payload.params?.blockMs ?? 0;
+  storm.exited.clear();
+  storm.before = 0;
+  storm.late = 0;
+  const perRun = [];
+  for (let run = 0; run < runs; run++) {
+    const startBefore = storm.before;
+    const startLate = storm.late;
+    const handle = createUtilityProcess({
+      modulePath: path.join(__dirname, 'utility.js'),
+      args: [`--name=S${run}`, '--exit-storm', `--count=${count}`, `--run=${run}`],
+      serviceName: `xpc-harness-storm-${run}`,
+    });
+    const exited = new Promise(resolve => {
+      handle.child.on('exit', exitCode => {
+        storm.exited.add(run);
+        resolve(exitCode);
+      });
+    });
+    const until = Date.now() + blockMs;
+    while (Date.now() < until) {
+      /* busy main process */
+    }
+    const code = await exited;
+    // Anything still queued for main from that process would be delivered in this window.
+    await new Promise(resolve => setTimeout(resolve, 150));
+    let killThrew = false;
+    try {
+      handle.kill(); // the consumer pattern: kill() after exit must be a no-op
+    } catch (_e) {
+      killThrew = true;
+    }
+    perRun.push({ code, before: storm.before - startBefore, late: storm.late - startLate, killThrew });
+  }
+  emit('main', `exit storm: ${runs} runs, ${storm.before} calls handled before exit, ${storm.late} after`);
+  return { runs, count, before: storm.before, late: storm.late, perRun };
+});
+
 /** T12: fork a utility process that owns no handlers and only broadcasts. */
 xpcMain.handle('harness/forkC', async () => {
   if (utilC) {
@@ -196,7 +250,21 @@ const runAuto = async () => {
 
 // ------------------------------------------------------------------------- boot
 
-app.whenReady().then(() => {
+/** --storm runs only the T18 exit storm, without a window, prints its JSON and exits (args --runs= --count= --block=). */
+const STORM = process.argv.includes('--storm');
+const argOf = (name, fallback) => {
+  const hit = process.argv.find(a => a.startsWith(`--${name}=`));
+  return hit ? Number(hit.slice(name.length + 3)) : fallback;
+};
+
+app.whenReady().then(async () => {
+  if (STORM) {
+    xpcCenter.init();
+    const r = await xpcMain.send('harness/exitStorm', { runs: argOf('runs', 20), count: argOf('count', 100), blockMs: argOf('block', 0) });
+    console.log('STORM ' + JSON.stringify({ runs: r.runs, count: r.count, before: r.before, late: r.late, lateRuns: r.perRun.filter(p => p.late > 0).length, killThrew: r.perRun.filter(p => p.killThrew).length }));
+    app.exit(r.late === 0 ? 0 : 1);
+    return;
+  }
   xpcCenter.init();
   emit('main', `xpcCenter ready${AUTO ? ' (auto mode)' : ''}`);
 

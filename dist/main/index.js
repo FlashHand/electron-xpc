@@ -130,7 +130,18 @@ function createUtilityProcess(options) {
   const portId = xpcCenter.registerPort(port2);
   const child = electron.utilityProcess.fork(modulePath, args, { stdio: "pipe", ...forkOptions });
   child.postMessage({ type: "xpc:init" }, [port1]);
+  let gone = false;
+  const shutdown = () => {
+    if (gone) return;
+    gone = true;
+    xpcCenter.unregisterPort(portId);
+    try {
+      port2.close();
+    } catch (_e) {
+    }
+  };
   port2.on("message", async (event) => {
+    if (gone) return;
     const message = event.data;
     const { type, payload, handleName } = message;
     if (type === XPC_HELLO && message.direct === 1) {
@@ -142,6 +153,7 @@ function createUtilityProcess(options) {
     }
     if (type === XPC_EXEC && payload) {
       const ret = await xpcCenter.execAs({ type: "utility", portId }, payload.handleName, payload.params);
+      if (gone) return;
       port2.postMessage({
         type: XPC_FINISH,
         payload: { id: payload.id, handleName: payload.handleName, ret: ret ?? null }
@@ -158,13 +170,14 @@ function createUtilityProcess(options) {
     }
   });
   port2.start();
-  child.on("exit", () => {
-    xpcCenter.unregisterPort(portId);
-  });
+  child.on("exit", shutdown);
   const kill = () => {
-    xpcCenter.unregisterPort(portId);
-    port2.close();
-    return child.kill();
+    shutdown();
+    try {
+      return child.kill();
+    } catch (_e) {
+      return false;
+    }
   };
   return {
     child,

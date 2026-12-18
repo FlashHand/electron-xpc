@@ -9,6 +9,20 @@ const readArg = (prefix, fallback) => {
 
 const NAME = readArg('--name=', '?');
 const BROADCAST_ONLY = process.argv.includes('--broadcast-only');
+const EXIT_STORM = process.argv.includes('--exit-storm');
+
+if (EXIT_STORM) {
+  // T18 (1.4.1): as soon as the port is live, post many calls to main without waiting, then die. Main must run none of
+  // them after it has seen this process's 'exit' event.
+  const count = Number(readArg('--count=', '100'));
+  const run = Number(readArg('--run=', '0'));
+  process.parentPort.on('message', event => {
+    if (event.data?.type !== 'xpc:init') return;
+    // The library's own init listener was added first, so the port is live here.
+    for (let i = 0; i < count; i++) void xpcUtilityProcess.send('harness/stormHit', { run, i });
+    process.exit(1);
+  });
+}
 
 // Plain messages — main tags each line with [utility-<NAME>] when it relays
 // stdout, so prefixing here would double-tag.
@@ -23,7 +37,9 @@ xpcUtilityProcess.subscribe('bus/ping', payload => {
   log('received bus/ping from', from);
 });
 
-if (BROADCAST_ONLY) {
+if (EXIT_STORM) {
+  // nothing else: this process only posts and dies
+} else if (BROADCAST_ONLY) {
   // T12: this process owns ZERO handlers. Its only identity in the router is
   // its fork-time portId, which is exactly what the case proves.
   //

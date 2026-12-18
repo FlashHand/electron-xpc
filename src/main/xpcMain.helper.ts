@@ -129,7 +129,24 @@ export function createUtilityProcess(options: UtilityProcessOptions): XpcUtility
 
   child.postMessage({ type: 'xpc:init' }, [port1]);
 
+  // Set once the process is gone (exit, crash or kill()). From then on nothing it posted runs in main
+  // (docs/issues/utility-exit-leaves-port-open.md).
+  let gone = false;
+  const shutdown = (): void => {
+    if (gone) return;
+    gone = true;
+    // Unregister first so pending callers settle with null; unregisterPort() is idempotent.
+    xpcCenter.unregisterPort(portId);
+    try {
+      port2.close();
+    } catch (_e) {
+      /* already closed */
+    }
+  };
+
   port2.on('message', async (event: Electron.MessageEvent) => {
+    // Queued before the child died but delivered after: the sender is gone, run nothing for it.
+    if (gone) return;
     const message = event.data;
     const { type, payload, handleName } = message;
 
@@ -149,6 +166,8 @@ export function createUtilityProcess(options: UtilityProcessOptions): XpcUtility
       // utility process, or itself. xpcCenter.execAs() resolves the owner, and
       // returns null for an unregistered handleName instead of blocking.
       const ret = await xpcCenter.execAs({ type: 'utility', portId }, payload.handleName, payload.params);
+      // The child exited while this call ran: nobody is left to read the result.
+      if (gone) return;
       // The reply MUST carry payload.id — the id minted inside the utility
       // process. execAs() mints a different id for its own downstream leg; using
       // that one would never match the utility's pending task and the caller's
@@ -181,17 +200,18 @@ export function createUtilityProcess(options: UtilityProcessOptions): XpcUtility
 
   port2.start();
 
-  // Covers crashes and self-exit, not just explicit kill().
-  child.on('exit', () => {
-    xpcCenter.unregisterPort(portId);
-  });
+  // Covers crashes and self-exit, not just explicit kill(): routes, pending tasks and the port all go.
+  child.on('exit', shutdown);
 
   const kill = (): boolean => {
-    // Unregister before closing so pending callers settle immediately rather
-    // than waiting for the 'exit' event. unregisterPort() is idempotent.
-    xpcCenter.unregisterPort(portId);
-    port2.close();
-    return child.kill();
+    // Shut down before killing so pending callers settle immediately rather than waiting for the 'exit'
+    // event. Safe in any order and any number of times: kill() after exit, exit after kill(), kill() twice.
+    shutdown();
+    try {
+      return child.kill();
+    } catch (_e) {
+      return false;
+    }
   };
 
   return {

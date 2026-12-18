@@ -660,6 +660,17 @@ Main Process (xpcMain)
 
 ---
 
+## Changes in 1.4.1
+
+A utility process that exits on its own (crash, `process.exit`) no longer keeps delivering what it posted just before
+dying: on `exit`, main now closes that process's port as well as dropping its routes, and runs nothing that arrives
+from it afterwards. Before, under a busy main process, calls posted by a child that had already exited still ran main
+handlers. `kill()` and `exit` are safe in any order and any number of times (`kill()` after exit returns `false`,
+never throws), so calling `kill()` from your own `exit` listener keeps working. No API, option or message change;
+pending calls to the dead process still resolve `null`.
+
+---
+
 ## Changes in 1.4.0
 
 Direct ports (see *Direct Ports*): `{ direct: true }` on `handle()` / `subscribe()` and on the preload, renderer and
@@ -718,9 +729,10 @@ intent — no documented consumer API changed.
 
 `yarn test:app` builds the package and launches a manual Electron harness in `test/` with one clickable
 button per case: twelve cross-process cases (utility egress, ingress, broadcast self-exclusion, and
-lifecycle), T13 the caller context, and T14–T17 the direct ports. `yarn test:unit` runs every
+lifecycle), T13 the caller context, T14–T17 the direct ports, and T18 utility exit under a busy main
+process. `yarn test:unit` runs every
 `test/*.test.mjs` file with plain Node against `dist/`, one file per process (Electron stubbed, no window;
-direct ports are real `worker_threads` ports). `yarn test:mutants` breaks the built bundle in 14 ways and
+direct ports are real `worker_threads` ports). `yarn test:mutants` breaks the built bundle in 26 ways and
 checks that the matching test file catches each one.
 
 ## License

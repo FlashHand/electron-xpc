@@ -635,6 +635,15 @@ Preload A / Web A               主进程                  Preload B / Web B
 
 ---
 
+## 1.4.1 变更
+
+工具进程自己退出（崩溃、`process.exit`）后，不会再把它死前发出的消息交给主进程执行：收到 `exit` 时主进程除了删掉它的路由，
+还关闭它的端口，之后从它来的消息一律不处理。此前主进程忙的时候，已经退出的子进程发来的调用仍会执行主进程 handler。
+`kill()` 与 `exit` 任意顺序、任意次数都安全（退出后再 `kill()` 返回 `false`，不抛错），所以在自己的 `exit` 监听里调 `kill()` 照常可用。
+API、选项、消息格式都不变；发给已退出进程的等待中调用仍返回 `null`。
+
+---
+
 ## 1.4.0 变更
 
 直连端口（见《直连端口》）：`handle()` / `subscribe()` 以及 preload、renderer、utility 三层 handler 类
@@ -687,9 +696,9 @@ Preload A / Web A               主进程                  Preload B / Web B
 ## 参与开发
 
 `yarn test:app` 会构建本包并启动 `test/` 下的手工 Electron 测试台，每个用例一个可点击按钮：
-十二种跨进程用例（工具进程出向、入向、广播自排除、生命周期）、T13 调用方上下文，以及 T14–T17 直连端口。
+十二种跨进程用例（工具进程出向、入向、广播自排除、生命周期）、T13 调用方上下文、T14–T17 直连端口，以及 T18 主进程繁忙时工具进程退出。
 `yarn test:unit` 用普通 Node 针对 `dist/` 逐个运行 `test/*.test.mjs`，每个文件一个进程（Electron 用桩替代，不开窗口；
-直连端口用真实的 `worker_threads` 端口）。`yarn test:mutants` 把构建产物按 14 种方式改坏，检查对应测试文件都能发现。
+直连端口用真实的 `worker_threads` 端口）。`yarn test:mutants` 把构建产物按 26 种方式改坏，检查对应测试文件都能发现。
 
 ## 许可证
 

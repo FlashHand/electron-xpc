@@ -34,6 +34,12 @@ const MUTANTS = [
   { id: 'M19', what: 'a failed port hand-off leaves the other side holding its end', in: ['main'], from: 'if (sentB) this.postToPeer(b, XPC_PEER_GONE, { peer: a });', to: '', test: 'directPort' },
   { id: 'M20', what: 'with direct off, stream control calls are counted as relayed', in: ['main'], from: 'return this.directEnabled ? this.streamControl(caller, handleName, params) : null;', to: 'this.relayed++; return this.directEnabled ? this.streamControl(caller, handleName, params) : null;', test: 'directPort' },
   { id: 'M21', what: 'a sandboxed subframe counts as the main frame', in: ['preload'], from: 'return top === void 0 || top === null || top === globalThis;', to: 'return true;', test: 'directPort' },
+  // added in 1.4.1 (docs/issues/utility-exit-leaves-port-open.md)
+  { id: 'M22', what: 'exit only unregisters, as in 1.4.0 (port stays open)', in: ['main'], from: 'child.on("exit", shutdown);', to: 'child.on("exit", () => xpcCenter.unregisterPort(portId));', test: 'utilityExit' },
+  { id: 'M23', what: 'exit closes the port but the listener does not drop late messages', in: ['main'], from: '  port2.on("message", async (event) => {\n    if (gone) return;', to: '  port2.on("message", async (event) => {', test: 'utilityExit' },
+  { id: 'M24', what: 'a call running at exit still posts its result to the closed port', in: ['main'], from: '      if (gone) return;\n      port2.postMessage({', to: '      port2.postMessage({', test: 'utilityExit' },
+  { id: 'M25', what: 'shutdown is not idempotent (second exit or kill closes again)', in: ['main'], from: '    if (gone) return;\n    gone = true;', to: '    gone = true;', test: 'utilityExit' },
+  { id: 'M26', what: 'kill() lets child.kill() throw after exit', in: ['main'], from: '    try {\n      return child.kill();\n    } catch (_e) {\n      return false;\n    }', to: '    return child.kill();', test: 'utilityExit' },
 ];
 
 const only = new Set(process.argv.slice(2));
