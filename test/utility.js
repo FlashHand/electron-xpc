@@ -1,6 +1,6 @@
 // Utility process under test.
 // A real consumer writes: require('electron-xpc/utilityProcess')
-const { xpcUtilityProcess } = require('../dist/utilityProcess/index.js');
+const { xpcUtilityProcess, getXpcCaller } = require('../dist/utilityProcess/index.js');
 
 const readArg = (prefix, fallback) => {
   const hit = process.argv.find(a => a.startsWith(prefix));
@@ -93,6 +93,17 @@ if (EXIT_STORM) {
     for (let i = 1; i <= n; i++) stream.send({ i });
     stream.close();
     return { sent: n };
+  });
+
+  // T20 (1.4.2): who called this handler, and a handler only main may call.
+  xpcUtilityProcess.handle(`utility/${NAME}/whoCalled`, async () => getXpcCaller() ?? null);
+  xpcUtilityProcess.handle(`utility/${NAME}/admin`, async () => 'admin-ok', { mainOnly: true });
+
+  // T21 (1.4.2): tell main the id of the task main forwarded here, then answer after a while.
+  xpcUtilityProcess.handle(`utility/${NAME}/slow`, async payload => {
+    void xpcUtilityProcess.send('harness/reportSlowId', payload.id);
+    await new Promise(resolve => setTimeout(resolve, 400));
+    return 'real';
   });
 
   xpcUtilityProcess.handle(`utility/${NAME}/receipts`, async () => {

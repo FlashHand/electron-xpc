@@ -149,7 +149,7 @@ function createUtilityProcess(options) {
     }
     if (type === XPC_REGISTER && handleName) {
       console.log(`[xpcMain] Utility process registered handler: ${handleName}`);
-      xpcCenter.registerPortHandler(handleName, portId, message.direct === true);
+      xpcCenter.registerPortHandler(handleName, portId, message.direct === true, message.mainOnly === true);
     }
     if (type === XPC_EXEC && payload) {
       const ret = await xpcCenter.execAs({ type: "utility", portId }, payload.handleName, payload.params);
@@ -160,7 +160,7 @@ function createUtilityProcess(options) {
       });
     }
     if (type === XPC_FINISH && payload) {
-      xpcCenter.handleUtilityFinish(payload);
+      xpcCenter.handleUtilityFinish(payload, portId);
     }
     if (type === XPC_SUBSCRIBE && handleName) {
       xpcCenter.subscribePort(handleName, portId, message.direct === true);
@@ -211,6 +211,8 @@ var XpcCenter = class {
     this.subscribers = /* @__PURE__ */ new Map();
     /** main-process subscriber callbacks: handleName → callback */
     this.mainSubscriberCallbacks = /* @__PURE__ */ new Map();
+    /** handleName → portId of the utility that registered it `mainOnly` (1.4.2): only main may call it. */
+    this.mainOnlyNames = /* @__PURE__ */ new Map();
     // ── direct ports (1.4.0). Peer keys: `r:<webContentsId>#<session>` and `u:<portId>`. ──
     this.directEnabled = true;
     this.relayed = 0;
@@ -255,6 +257,7 @@ var XpcCenter = class {
    */
   registerMainHandler(handleName) {
     this.registry.set(handleName, { type: "main", id: 0 });
+    this.mainOnlyNames.delete(handleName);
     this.claim(handleName, null, false);
   }
   /**
@@ -288,10 +291,18 @@ var XpcCenter = class {
    * @param portId - The port_id returned by registerPort()
    * @param direct - the registration asked for direct ports (1.4.0)
    */
-  registerPortHandler(handleName, portId, direct = false) {
+  registerPortHandler(handleName, portId, direct = false, mainOnly = false) {
+    const existing = this.registry.get(handleName);
+    if (existing != null && (existing.type === "main" || existing.type === "port" && existing.id !== portId && this.port2Map.has(existing.id))) {
+      console.error(`[xpcCenter] refused: utility ${portId} tried to register "${handleName}", which ${existing.type === "main" ? "main" : `utility ${existing.id}`} owns`);
+      return false;
+    }
     this.registry.set(handleName, { type: "port", id: portId });
+    if (mainOnly) this.mainOnlyNames.set(handleName, portId);
+    else this.mainOnlyNames.delete(handleName);
     const key = this.utilityPeers.has(portId) ? utilityKey(portId) : null;
-    this.claim(handleName, key, direct && key !== null);
+    this.claim(handleName, key, direct && !mainOnly && key !== null);
+    return true;
   }
   /** A utility process said hello: it supports direct ports. Called by createUtilityProcess() only. */
   helloPort(portId) {
@@ -323,6 +334,9 @@ var XpcCenter = class {
         this.registry.delete(handleName);
       }
     }
+    for (const [handleName, owner] of [...this.mainOnlyNames.entries()]) {
+      if (owner === portId) this.mainOnlyNames.delete(handleName);
+    }
     for (const [handleName, list] of [...this.subscribers.entries()]) {
       const kept = list.filter((sub) => !(sub.type === "port" && sub.id === portId));
       if (kept.length === 0) {
@@ -345,9 +359,9 @@ var XpcCenter = class {
    * Handle finish message from utility process.
    * Called by xpcMain when utility process sends XPC_FINISH.
    */
-  handleUtilityFinish(payload) {
+  handleUtilityFinish(payload, portId) {
     const task = this.pendingTasks.get(payload.id);
-    if (task) {
+    if (task && (portId === void 0 || task.targetPortId === portId)) {
       task.ret = payload.ret ?? null;
       task.unblock();
     }
@@ -396,6 +410,9 @@ var XpcCenter = class {
       if (!port2) {
         return null;
       }
+      if (caller.type !== "main" && this.mainOnlyNames.get(handleName) === entry.id) {
+        return null;
+      }
       this.offerRoute(caller, handleName, entry);
       const task2 = new XpcTask(payload);
       task2.targetPortId = entry.id;
@@ -403,7 +420,8 @@ var XpcCenter = class {
       port2.postMessage({
         type: "exec",
         handleName,
-        payload
+        payload,
+        caller: wireCaller(caller)
       });
       await task2.block();
       this.pendingTasks.delete(task2.id);
@@ -415,6 +433,7 @@ var XpcCenter = class {
     }
     this.offerRoute(caller, handleName, entry);
     const task = new XpcTask(payload);
+    task.targetWebContentsId = entry.id;
     this.pendingTasks.set(task.id, task);
     target.send(handleName, payload);
     await task.block();
@@ -503,6 +522,10 @@ var XpcCenter = class {
   setupListeners() {
     electron.ipcMain.on(XPC_REGISTER2, (event, payload) => {
       const existing = this.registry.get(payload.handleName);
+      if (existing != null && (existing.type === "main" || existing.type === "port")) {
+        console.error(`[xpcCenter] refused: renderer ${event.sender.id} tried to register "${payload.handleName}", which ${existing.type === "main" ? "main" : `utility ${existing.id}`} owns`);
+        return;
+      }
       if (existing != null && !(existing.type === "renderer" && existing.id === event.sender.id)) {
         console.log(`[xpcCenter] handler "${payload.handleName}" overwritten: ${existing.type}:${existing.id} \u2192 renderer:${event.sender.id}`);
       }
@@ -513,9 +536,9 @@ var XpcCenter = class {
     electron.ipcMain.handle(XPC_EXEC2, async (event, payload) => {
       return this.execAs(createRendererCaller(event), payload.handleName, payload.params);
     });
-    electron.ipcMain.on(XPC_FINISH2, (_event, payload) => {
-      const task = this.pendingTasks.get(payload.id);
-      if (task) {
+    electron.ipcMain.on(XPC_FINISH2, (event, payload) => {
+      const task = this.pendingTasks.get(payload?.id);
+      if (task && task.targetWebContentsId !== void 0 && task.targetWebContentsId === event.sender?.id) {
         task.ret = payload.ret ?? null;
         task.unblock();
       }
@@ -772,6 +795,19 @@ var XpcCenter = class {
   }
 };
 var utilityKey = (portId) => `u:${portId}`;
+var wireCaller = (caller) => {
+  if (caller.type === "utility") return { type: "utility", portId: caller.portId };
+  if (caller.type === "renderer") {
+    let webContentsId;
+    try {
+      webContentsId = caller.webContents.id;
+    } catch {
+      webContentsId = void 0;
+    }
+    return { type: "renderer", webContentsId, processId: caller.processId, frameId: caller.frameId };
+  }
+  return { type: "main" };
+};
 var rendererIdOf = (key) => {
   if (!key.startsWith("r:")) return void 0;
   const id = Number(key.slice(2, key.indexOf("#")));

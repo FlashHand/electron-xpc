@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'async_hooks';
 import { Semaphore } from '@rig-lib/semaphore';
 
 // src/utilityProcess/xpcUtilityProcess.helper.ts
@@ -253,14 +254,14 @@ var XpcDirectClient = class {
     const hasId = typeof data.id === "string";
     const hasName = typeof data.handleName === "string";
     if (hasId && hasName) {
-      void this.serveCall(port, data);
+      void this.serveCall(peer, port, data);
     } else if (hasId) {
       this.onFinish(peer, data);
     } else if (hasName) {
       this.onBroadcast(data);
     }
   }
-  async serveCall(port, data) {
+  async serveCall(peer, port, data) {
     const handler = this.serving.has(data.handleName) ? this.host.getHandler(data.handleName) : void 0;
     if (!handler) {
       post(port, { id: data.id, miss: true });
@@ -268,7 +269,8 @@ var XpcDirectClient = class {
     }
     let ret = null;
     try {
-      ret = await handler({ id: data.id, handleName: data.handleName, params: data.params });
+      const payload = { id: data.id, handleName: data.handleName, params: data.params };
+      ret = await (this.host.runHandler ? this.host.runHandler(handler, payload, peer) : handler(payload));
     } catch (error) {
       console.error(`[${this.host.tag}] error in direct handler`, data.handleName, error);
       ret = null;
@@ -353,11 +355,29 @@ var XPC_PORT = "__xpc_port__";
 var XPC_ROUTE = "__xpc_route__";
 var XPC_PEER_GONE = "__xpc_peer_gone__";
 var XPC_RESERVED_PREFIX = "__xpc_";
+var callerStorage = new AsyncLocalStorage();
+var getXpcCaller = () => callerStorage.getStore();
+var callerFromMain = (raw) => {
+  if (!raw || typeof raw !== "object") return void 0;
+  if (raw.type === "main") return { type: "main", via: "main" };
+  if (raw.type === "renderer") {
+    return { type: "renderer", via: "main", webContentsId: raw.webContentsId, processId: raw.processId, frameId: raw.frameId };
+  }
+  if (raw.type === "utility") return { type: "utility", via: "main", portId: raw.portId };
+  return void 0;
+};
+var callerFromPeer = (peer) => {
+  if (peer.startsWith("u:")) return { type: "utility", via: "direct", portId: peer.slice(2) };
+  const id = Number(peer.slice(2, peer.indexOf("#")));
+  return { type: "renderer", via: "direct", webContentsId: Number.isInteger(id) ? id : void 0 };
+};
 var XpcUtilityProcess = class {
   constructor() {
     this.port = null;
     // Electron.MessagePort in utility process
     this.handlers = /* @__PURE__ */ new Map();
+    /** names registered `mainOnly` (1.4.2) */
+    this.mainOnly = /* @__PURE__ */ new Set();
     this.pendingTasks = /* @__PURE__ */ new Map();
     this.pendingHandlers = [];
     this.subscriberCallbacks = /* @__PURE__ */ new Map();
@@ -380,6 +400,7 @@ var XpcUtilityProcess = class {
         port.removeAllListeners?.("message");
       },
       generateId: generateXpcId,
+      runHandler: (handler, payload, peer) => callerStorage.run(callerFromPeer(peer), () => handler(payload)),
       tag: "xpcUtilityProcess"
     });
   }
@@ -392,8 +413,8 @@ var XpcUtilityProcess = class {
     this.setupListeners();
     this.port.start();
     this.port.postMessage({ type: XPC_HELLO, session: createXpcSession(), direct: 1 });
-    for (const { handleName, handler, direct } of this.pendingHandlers) {
-      this.registerHandler(handleName, handler, direct);
+    for (const { handleName, handler, direct, mainOnly } of this.pendingHandlers) {
+      this.registerHandler(handleName, handler, direct, mainOnly);
     }
     this.pendingHandlers = [];
     for (const { handleName, callback, direct } of this.pendingSubscribers) {
@@ -409,35 +430,37 @@ var XpcUtilityProcess = class {
    * `{ direct: true }` (1.4.0): later calls from other processes arrive over a direct port.
    */
   handle(handleName, handler, options) {
-    let direct = options?.direct === true;
+    const mainOnly = options?.mainOnly === true;
+    let direct = options?.direct === true && !mainOnly;
     if (direct && handleName.startsWith(XPC_RESERVED_PREFIX)) {
       console.error(`[xpcUtilityProcess] "${handleName}" is reserved and cannot be registered direct; registered without direct`);
       direct = false;
     }
     if (!this.port) {
-      this.pendingHandlers.push({ handleName, handler, direct });
+      this.pendingHandlers.push({ handleName, handler, direct, mainOnly });
       return;
     }
-    this.registerHandler(handleName, handler, direct);
+    this.registerHandler(handleName, handler, direct, mainOnly);
   }
-  registerHandler(handleName, handler, direct = false) {
+  registerHandler(handleName, handler, direct = false, mainOnly = false) {
     if (this.handlers.has(handleName)) {
       this.handlers.delete(handleName);
     }
     this.handlers.set(handleName, handler);
+    if (mainOnly) this.mainOnly.add(handleName);
+    else this.mainOnly.delete(handleName);
     this.direct.serve(handleName, direct);
-    this.port?.postMessage(
-      direct ? { type: XPC_REGISTER, handleName, direct: true } : {
-        type: XPC_REGISTER,
-        handleName
-      }
-    );
+    const message = { type: XPC_REGISTER, handleName };
+    if (direct) message.direct = true;
+    if (mainOnly) message.mainOnly = true;
+    this.port?.postMessage(message);
   }
   /**
    * Remove a registered handler.
    */
   removeHandle(handleName) {
     this.handlers.delete(handleName);
+    this.mainOnly.delete(handleName);
     this.direct.serve(handleName, false);
   }
   /**
@@ -552,9 +575,11 @@ var XpcUtilityProcess = class {
       if (type === "exec" && handleName) {
         const handler = this.handlers.get(handleName);
         let ret = null;
-        if (handler && payload) {
+        const caller = callerFromMain(event.data.caller);
+        const refused = this.mainOnly.has(handleName) && caller !== void 0 && caller.type !== "main";
+        if (handler && payload && !refused) {
           try {
-            ret = await handler(payload);
+            ret = await (caller ? callerStorage.run(caller, () => handler(payload)) : handler(payload));
           } catch (_e) {
             ret = null;
           }
@@ -663,6 +688,6 @@ var createXpcUtilityProcessEmitter = (className) => {
   });
 };
 
-export { XpcUtilityProcessHandler, createXpcUtilityProcessEmitter, xpcIgnore, xpcUtilityProcess };
+export { XpcUtilityProcessHandler, createXpcUtilityProcessEmitter, getXpcCaller, xpcIgnore, xpcUtilityProcess };
 //# sourceMappingURL=index.mjs.map
 //# sourceMappingURL=index.mjs.map

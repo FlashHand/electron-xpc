@@ -99,6 +99,8 @@ declare class XpcCenter {
     private subscribers;
     /** main-process subscriber callbacks: handleName → callback */
     private mainSubscriberCallbacks;
+    /** handleName → portId of the utility that registered it `mainOnly` (1.4.2): only main may call it. */
+    private mainOnlyNames;
     private directEnabled;
     private relayed;
     private relayedBroadcasts;
@@ -147,7 +149,7 @@ declare class XpcCenter {
      * @param portId - The port_id returned by registerPort()
      * @param direct - the registration asked for direct ports (1.4.0)
      */
-    registerPortHandler(handleName: string, portId: string, direct?: boolean): void;
+    registerPortHandler(handleName: string, portId: string, direct?: boolean, mainOnly?: boolean): boolean;
     /** A utility process said hello: it supports direct ports. Called by createUtilityProcess() only. */
     helloPort(portId: string): void;
     /** A utility process subscribed; `direct` marks it reachable over a direct port. */
@@ -166,7 +168,7 @@ declare class XpcCenter {
      * Handle finish message from utility process.
      * Called by xpcMain when utility process sends XPC_FINISH.
      */
-    handleUtilityFinish(payload: XpcPayload): void;
+    handleUtilityFinish(payload: XpcPayload, portId?: string): void;
     /**
      * Execute a handleName: if main-process handler, call directly;
      * otherwise forward to target renderer or utility process, block until __xpc_finish__.
@@ -323,6 +325,11 @@ declare class XpcTask implements XpcPayload {
      * process exiting can settle the tasks that will never be answered.
      */
     targetPortId?: string;
+    /**
+     * webContents id of the renderer this task was forwarded to (1.4.2). A finish is accepted only from that renderer, so
+     * another page cannot settle the task with a forged result (docs/issues/renderer-isolation.md #3).
+     */
+    targetWebContentsId?: number;
     private semaphore;
     constructor(payload: XpcPayload);
     /** Block until unblock() is called */

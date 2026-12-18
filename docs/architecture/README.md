@@ -25,7 +25,7 @@ wire types and the handler/emitter reflection helpers used by all four.
 | Term | Definition |
 |---|---|
 | `handleName` | Routing key. A free-form string, or `ClassName/methodName` when using the handler/emitter pattern |
-| **Registry** | `handleName → owner`. Exactly one owner per `handleName`; a later `handle()` overwrites an earlier one |
+| **Registry** | `handleName → owner`. Exactly one owner per `handleName`; a later `handle()` overwrites an earlier one, except that a name main or a live utility owns is not taken over by a renderer or another utility (1.4.2) |
 | **Subscribers** | `handleName → owner[]`. Many subscribers per `handleName`, unlike the registry |
 | **Task** | One in-flight `send()`, identified by an id unique within the *originating* process, parked on a semaphore until its result arrives |
 | **portId** | Stable identity of one utility process's `MessagePort` pair, minted once at fork |
@@ -93,6 +93,7 @@ bundles must not pull in main-process code. Values are the contract.
 | `XPC_SUBSCRIBE` | `__xpc_subscribe__` | renderer→main, utility→main | add self as subscriber |
 | `XPC_BROADCAST` | `__xpc_broadcast__` | renderer→main, utility→main | ask the router to fan out |
 | `XPC_BROADCAST_DISPATCH` | `__xpc_broadcast_dispatch__` | main→renderer, main→utility | fan-out delivery |
+| *forward* + `caller` (1.4.2) | `exec` | main→utility (port) | optional `caller`: `{type:'main'}` / `{type:'renderer', webContentsId, processId, frameId}` / `{type:'utility', portId}`; read with the utility's `getXpcCaller()` |
 | `XPC_HELLO` (1.4.0) | `__xpc_hello__` | preload→main (ipc), utility→main (port) | `{ session, direct: 1 }`: this process supports direct ports |
 | `XPC_PORT` (1.4.0) | `__xpc_port__` | main→preload (`webContents.postMessage`), main→utility (port transfer) | `{ peer }` + one port |
 | `XPC_ROUTE` (1.4.0) | `__xpc_route__` | main→preload, main→utility | `{ handleName, peer }` / `{ handleName, peer: null }` / `{ handleName, peer: null, broadcast: true }` |
@@ -237,7 +238,7 @@ self-exclusion and broadcast. See
 | Utility subscribes | subscriber entry appended; registry untouched |
 | Utility exits or is killed | port closed (exit too, since 1.4.1) and removed; nothing it posted runs in main afterwards; every registry entry and subscriber entry for that portId removed; every pending task targeting that portId settled with `null`; its direct pairs, routes and names dropped and `__xpc_peer_gone__` sent to its partners |
 | Preload hello with a new session (reload, navigation), renderer destroyed or crashed | the old peer key leaves: pairs, routes, direct names and direct subscriptions dropped, `__xpc_peer_gone__` to partners. Registry and subscriber entries keyed by webContentsId stay as in 1.3.1 |
-| `handle()` on an already-owned name | ownership transfers to the new claimant (logged) |
+| `handle()` on an already-owned name | ownership transfers to the new claimant (logged) — unless main or another live utility owns it and the claimant is a renderer or utility: refused, logged (1.4.2) |
 | Renderer destroyed | *not currently cleaned up* — see [plan/backlog.md](../plan/backlog.md) |
 
 ## Caller context (main-process handlers)
@@ -299,7 +300,9 @@ Calls forwarded to a renderer or utility handler carry no caller: the wire proto
 7. Subscribers receive the full `XpcPayload`; the user's data is `payload.params`.
 8. At most one direct port per pair of processes; each port has exactly one listener.
 9. A direct call runs at most once: a miss runs nothing and is re-sent through main.
-10. Without `direct`, every message is the 1.3.1 message.
+10. Without `direct`, every message is the 1.3.1 message, plus the optional `caller` on main's forwards to a utility (1.4.2).
+11. A task is settled only by the process it was forwarded to (1.4.2).
+12. A utility handler registered `mainOnly` runs only for main (1.4.2).
 
 Invariant 4 is the one the current implementation violates for the utility layer — see
 [issues/](../issues/).

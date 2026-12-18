@@ -16,6 +16,32 @@ type XpcPayload = {
 type XpcHandleOptions = {
     direct?: boolean;
 };
+/**
+ * Options for a utility process's handle() and XpcUtilityProcessHandler (1.4.2).
+ * `mainOnly: true`: only the main process may call the handler; a call from a renderer or another utility resolves null
+ * and the handler does not run. Implies no direct port. Needs main ≥ 1.4.2 to be enforced there.
+ */
+type XpcUtilityHandleOptions = XpcHandleOptions & {
+    mainOnly?: boolean;
+};
+/**
+ * Who called the utility-process handler that is running now (1.4.2), from xpcUtilityProcess getXpcCaller().
+ * `via`: through main (main tells the utility who asked) or over a direct port (the peer the port belongs to).
+ */
+type XpcUtilityCaller = {
+    type: 'main';
+    via: 'main';
+} | {
+    type: 'renderer';
+    via: 'main' | 'direct';
+    webContentsId?: number;
+    processId?: number;
+    frameId?: number;
+} | {
+    type: 'utility';
+    via: 'main' | 'direct';
+    portId?: string;
+};
 /** A stream opened with openBroadcast(): send() delivers to every subscriber of the name once. */
 type XpcBroadcastStream = {
     send: (params?: any) => void;
@@ -36,8 +62,13 @@ type XpcDirectStats = {
 };
 
 type XpcHandler = (payload: XpcPayload) => Promise<any>;
+/**
+ * Who called the utility-process handler this code runs inside (1.4.2), or `undefined` outside a handler call, or when main is
+ * older than 1.4.2 (it does not say). Read it at handler entry; like main's getXpcCaller(), it is only the most recent hop.
+ */
+declare const getXpcCaller: () => XpcUtilityCaller | undefined;
 interface XpcUtilityProcessApi {
-    handle: (handleName: string, handler: (payload: XpcPayload) => Promise<any>, options?: XpcHandleOptions) => void;
+    handle: (handleName: string, handler: (payload: XpcPayload) => Promise<any>, options?: XpcUtilityHandleOptions) => void;
     removeHandle: (handleName: string) => void;
     send: (handleName: string, params?: any) => Promise<any>;
     subscribe: (handleName: string, callback: (payload: XpcPayload) => void, options?: XpcHandleOptions) => void;
@@ -54,6 +85,8 @@ interface XpcUtilityProcessApi {
 declare class XpcUtilityProcess implements XpcUtilityProcessApi {
     private port;
     private handlers;
+    /** names registered `mainOnly` (1.4.2) */
+    private mainOnly;
     private pendingTasks;
     private pendingHandlers;
     private subscriberCallbacks;
@@ -73,7 +106,7 @@ declare class XpcUtilityProcess implements XpcUtilityProcessApi {
      * and the result is sent back via __xpc_finish__.
      * `{ direct: true }` (1.4.0): later calls from other processes arrive over a direct port.
      */
-    handle(handleName: string, handler: XpcHandler, options?: XpcHandleOptions): void;
+    handle(handleName: string, handler: XpcHandler, options?: XpcUtilityHandleOptions): void;
     private registerHandler;
     /**
      * Remove a registered handler.
@@ -124,6 +157,7 @@ declare const xpcUtilityProcess: XpcUtilityProcess;
  * 2. Marked with @xpcIgnore decorator
  *
  * `super({ direct: true })` (1.4.0): other processes reach these methods over direct ports after the first call.
+ * `super({ mainOnly: true })` (1.4.2): only the main process may call these methods; read the caller with getXpcCaller().
  *
  * Example:
  * ```ts
@@ -141,7 +175,7 @@ declare const xpcUtilityProcess: XpcUtilityProcess;
  * ```
  */
 declare class XpcUtilityProcessHandler {
-    constructor(options?: XpcHandleOptions);
+    constructor(options?: XpcUtilityHandleOptions);
 }
 
 /**
@@ -200,4 +234,4 @@ declare const createXpcUtilityProcessEmitter: <T>(className: string) => XpcEmitt
  */
 declare const xpcIgnore: (target: any, propertyKey: string) => void;
 
-export { type XpcBroadcastStream, type XpcDirectStats, type XpcEmitterOf, type XpcHandleOptions, type XpcPayload, type XpcUtilityProcessApi, XpcUtilityProcessHandler, createXpcUtilityProcessEmitter, xpcIgnore, xpcUtilityProcess };
+export { type XpcBroadcastStream, type XpcDirectStats, type XpcEmitterOf, type XpcHandleOptions, type XpcPayload, type XpcUtilityCaller, type XpcUtilityHandleOptions, type XpcUtilityProcessApi, XpcUtilityProcessHandler, createXpcUtilityProcessEmitter, getXpcCaller, xpcIgnore, xpcUtilityProcess };

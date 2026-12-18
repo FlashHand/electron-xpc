@@ -26,9 +26,10 @@ Type-safe, async/await cross-process communication for Electron across four proc
 | [issues/utility-subscribe-hijacks-handler-registry.md](issues/utility-subscribe-hijacks-handler-registry.md) | 已修复 — xpc-002, `1.2.0` |
 | [issues/utility-exit-leaves-stale-routes.md](issues/utility-exit-leaves-stale-routes.md) | 已修复 — xpc-004, `1.2.0` |
 | [issues/create-utility-process-drops-fork-options.md](issues/create-utility-process-drops-fork-options.md) | 已修复 — `1.2.0` |
-| [issues/renderer-register-overrides-main-handler.md](issues/renderer-register-overrides-main-handler.md) | 待定 — found in xpc-007 review |
+| [issues/renderer-register-overrides-main-handler.md](issues/renderer-register-overrides-main-handler.md) | 已修复 — xpc-014, `1.4.2` |
 | [issues/finish-echoes-params.md](issues/finish-echoes-params.md) | 已修复 — `1.3.1` |
 | [issues/utility-exit-leaves-port-open.md](issues/utility-exit-leaves-port-open.md) | 已修复 — xpc-013, `1.4.1` |
+| [issues/renderer-isolation.md](issues/renderer-isolation.md) | 已修复 — xpc-014, `1.4.2`（未发布） |
 
 ## Delivery
 

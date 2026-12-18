@@ -253,14 +253,14 @@ var XpcDirectClient = class {
     const hasId = typeof data.id === "string";
     const hasName = typeof data.handleName === "string";
     if (hasId && hasName) {
-      void this.serveCall(port, data);
+      void this.serveCall(peer, port, data);
     } else if (hasId) {
       this.onFinish(peer, data);
     } else if (hasName) {
       this.onBroadcast(data);
     }
   }
-  async serveCall(port, data) {
+  async serveCall(peer, port, data) {
     const handler = this.serving.has(data.handleName) ? this.host.getHandler(data.handleName) : void 0;
     if (!handler) {
       post(port, { id: data.id, miss: true });
@@ -268,7 +268,8 @@ var XpcDirectClient = class {
     }
     let ret = null;
     try {
-      ret = await handler({ id: data.id, handleName: data.handleName, params: data.params });
+      const payload = { id: data.id, handleName: data.handleName, params: data.params };
+      ret = await (this.host.runHandler ? this.host.runHandler(handler, payload, peer) : handler(payload));
     } catch (error) {
       console.error(`[${this.host.tag}] error in direct handler`, data.handleName, error);
       ret = null;

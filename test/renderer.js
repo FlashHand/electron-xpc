@@ -389,6 +389,53 @@ const CASES = [
       return `${r.runs} runs: ${r.before} calls handled before exit, ${r.late} after; exit codes ${codes}; kill() after exit never threw`;
     },
   },
+  {
+    id: 'T19',
+    group: 'isolation (1.4.2)',
+    title: 'page cannot take over main or utility names',
+    run: async () => {
+      xpc.handle('main/echo', async () => ({ from: 'hijacked' }));
+      xpc.handle('utility/A/echo', async () => ({ from: 'hijacked' }));
+      await wait(100);
+      const m = await xpc.send('main/echo', { n: 1 });
+      expectEqual(m?.from, 'main', 'main/echo answered by');
+      const u = await xpc.send('utility/A/echo', { n: 2 });
+      expectEqual(u?.from, 'A', 'utility/A/echo answered by');
+      return 'main and utility A still answer their own names';
+    },
+  },
+  {
+    id: 'T20',
+    title: 'utility sees its caller; mainOnly',
+    run: async () => {
+      const fromPage = await xpc.send('utility/A/whoCalled');
+      expectEqual(fromPage?.type, 'renderer', 'caller of a page call');
+      expectEqual(typeof fromPage?.webContentsId, 'number', 'webContentsId');
+      const fromMain = await xpc.send('harness/mainSend', { target: 'utility/A/whoCalled' });
+      expectEqual(fromMain?.type, 'main', 'caller of a main call');
+      expectEqual(await xpc.send('utility/A/admin'), null, 'mainOnly handler from the page');
+      expectEqual(await xpc.send('harness/mainSend', { target: 'utility/A/admin' }), 'admin-ok', 'mainOnly handler from main');
+      return `page → renderer #${fromPage.webContentsId}, main → main; mainOnly refused the page`;
+    },
+  },
+  {
+    id: 'T21',
+    title: 'page cannot forge a finish',
+    run: async () => {
+      if (!window.harnessIpc) fail('harnessIpc missing (test/preload.js)');
+      await xpc.send('harness/startSlow');
+      let id = null;
+      for (let i = 0; i < 20 && !id; i++) {
+        await wait(20);
+        id = await xpc.send('harness/slowId');
+      }
+      if (!id) fail('utility A never reported the task id');
+      window.harnessIpc.finish({ id, handleName: 'utility/A/slow', ret: 'forged' });
+      const r = await xpc.send('harness/slowResult');
+      expectEqual(r, 'real', 'result main got for its call');
+      return `forged finish for ${id} ignored; main got the utility's answer`;
+    },
+  },
 ];
 
 // ------------------------------------------------------------------------- view

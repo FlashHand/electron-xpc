@@ -18,6 +18,24 @@ export type XpcHandleOptions = {
   direct?: boolean;
 };
 
+/**
+ * Options for a utility process's handle() and XpcUtilityProcessHandler (1.4.2).
+ * `mainOnly: true`: only the main process may call the handler; a call from a renderer or another utility resolves null
+ * and the handler does not run. Implies no direct port. Needs main ≥ 1.4.2 to be enforced there.
+ */
+export type XpcUtilityHandleOptions = XpcHandleOptions & {
+  mainOnly?: boolean;
+};
+
+/**
+ * Who called the utility-process handler that is running now (1.4.2), from xpcUtilityProcess getXpcCaller().
+ * `via`: through main (main tells the utility who asked) or over a direct port (the peer the port belongs to).
+ */
+export type XpcUtilityCaller =
+  | { type: 'main'; via: 'main' }
+  | { type: 'renderer'; via: 'main' | 'direct'; webContentsId?: number; processId?: number; frameId?: number }
+  | { type: 'utility'; via: 'main' | 'direct'; portId?: string };
+
 /** A stream opened with openBroadcast(): send() delivers to every subscriber of the name once. */
 export type XpcBroadcastStream = {
   send: (params?: any) => void;

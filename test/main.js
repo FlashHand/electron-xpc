@@ -147,6 +147,20 @@ xpcMain.handle('harness/exitStorm', async payload => {
   return { runs, count, before: storm.before, late: storm.late, perRun };
 });
 
+/** T21 (1.4.2): main calls utility A's slow handler; the page learns the task id and tries to settle it itself. */
+const slowCall = { id: null, result: null };
+xpcMain.handle('harness/reportSlowId', async payload => {
+  slowCall.id = payload.params ?? null;
+  return null;
+});
+xpcMain.handle('harness/startSlow', async () => {
+  slowCall.id = null;
+  slowCall.result = xpcMain.send('utility/A/slow');
+  return true;
+});
+xpcMain.handle('harness/slowId', async () => slowCall.id);
+xpcMain.handle('harness/slowResult', async () => slowCall.result);
+
 /** T12: fork a utility process that owns no handlers and only broadcasts. */
 xpcMain.handle('harness/forkC', async () => {
   if (utilC) {

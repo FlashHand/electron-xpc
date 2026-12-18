@@ -1,5 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Semaphore } from '@rig-lib/semaphore';
-import { XpcBroadcastStream, XpcDirectStats, XpcHandleOptions, XpcPayload } from '../shared/xpc.type';
+import { XpcBroadcastStream, XpcDirectStats, XpcHandleOptions, XpcPayload, XpcUtilityCaller, XpcUtilityHandleOptions } from '../shared/xpc.type';
 import { XpcDirectClient, createXpcSession } from '../shared/xpcDirect.helper';
 import { generateXpcId } from './xpcId.helper';
 
@@ -18,8 +19,35 @@ const XPC_RESERVED_PREFIX = '__xpc_';
 
 type XpcHandler = (payload: XpcPayload) => Promise<any>;
 
+// 1.4.2: the caller of the handler running now, per call (follows awaits, never leaks into a concurrent call).
+const callerStorage = new AsyncLocalStorage<XpcUtilityCaller>();
+
+/**
+ * Who called the utility-process handler this code runs inside (1.4.2), or `undefined` outside a handler call, or when main is
+ * older than 1.4.2 (it does not say). Read it at handler entry; like main's getXpcCaller(), it is only the most recent hop.
+ */
+export const getXpcCaller = (): XpcUtilityCaller | undefined => callerStorage.getStore();
+
+/** The caller main sent with a forwarded call; anything malformed is treated as unknown. */
+const callerFromMain = (raw: any): XpcUtilityCaller | undefined => {
+  if (!raw || typeof raw !== 'object') return undefined;
+  if (raw.type === 'main') return { type: 'main', via: 'main' };
+  if (raw.type === 'renderer') {
+    return { type: 'renderer', via: 'main', webContentsId: raw.webContentsId, processId: raw.processId, frameId: raw.frameId };
+  }
+  if (raw.type === 'utility') return { type: 'utility', via: 'main', portId: raw.portId };
+  return undefined;
+};
+
+/** The caller of a direct-port call: the peer the port belongs to (`r:<webContentsId>#<session>` or `u:<portId>`). */
+const callerFromPeer = (peer: string): XpcUtilityCaller => {
+  if (peer.startsWith('u:')) return { type: 'utility', via: 'direct', portId: peer.slice(2) };
+  const id = Number(peer.slice(2, peer.indexOf('#')));
+  return { type: 'renderer', via: 'direct', webContentsId: Number.isInteger(id) ? id : undefined };
+};
+
 export interface XpcUtilityProcessApi {
-  handle: (handleName: string, handler: (payload: XpcPayload) => Promise<any>, options?: XpcHandleOptions) => void;
+  handle: (handleName: string, handler: (payload: XpcPayload) => Promise<any>, options?: XpcUtilityHandleOptions) => void;
   removeHandle: (handleName: string) => void;
   send: (handleName: string, params?: any) => Promise<any>;
   subscribe: (handleName: string, callback: (payload: XpcPayload) => void, options?: XpcHandleOptions) => void;
@@ -37,8 +65,10 @@ export interface XpcUtilityProcessApi {
 class XpcUtilityProcess implements XpcUtilityProcessApi {
   private port: any = null; // Electron.MessagePort in utility process
   private handlers = new Map<string, XpcHandler>();
+  /** names registered `mainOnly` (1.4.2) */
+  private mainOnly = new Set<string>();
   private pendingTasks = new Map<string, { semaphore: Semaphore; ret: any }>();
-  private pendingHandlers: Array<{ handleName: string; handler: XpcHandler; direct: boolean }> = [];
+  private pendingHandlers: Array<{ handleName: string; handler: XpcHandler; direct: boolean; mainOnly: boolean }> = [];
   private subscriberCallbacks = new Map<string, (payload: XpcPayload) => void>();
   private pendingSubscribers: Array<{ handleName: string; callback: (payload: XpcPayload) => void; direct: boolean }> = [];
   private resolveReady!: () => void;
@@ -60,6 +90,7 @@ class XpcUtilityProcess implements XpcUtilityProcessApi {
       port.removeAllListeners?.('message');
     },
     generateId: generateXpcId,
+    runHandler: (handler, payload, peer) => callerStorage.run(callerFromPeer(peer), () => handler(payload)),
     tag: 'xpcUtilityProcess',
   });
 
@@ -77,8 +108,8 @@ class XpcUtilityProcess implements XpcUtilityProcessApi {
     this.port.postMessage({ type: XPC_HELLO, session: createXpcSession(), direct: 1 });
     
     // Register any pending handlers that were called before init
-    for (const { handleName, handler, direct } of this.pendingHandlers) {
-      this.registerHandler(handleName, handler, direct);
+    for (const { handleName, handler, direct, mainOnly } of this.pendingHandlers) {
+      this.registerHandler(handleName, handler, direct, mainOnly);
     }
     this.pendingHandlers = [];
 
@@ -96,8 +127,10 @@ class XpcUtilityProcess implements XpcUtilityProcessApi {
    * and the result is sent back via __xpc_finish__.
    * `{ direct: true }` (1.4.0): later calls from other processes arrive over a direct port.
    */
-  handle(handleName: string, handler: XpcHandler, options?: XpcHandleOptions): void {
-    let direct = options?.direct === true;
+  handle(handleName: string, handler: XpcHandler, options?: XpcUtilityHandleOptions): void {
+    const mainOnly = options?.mainOnly === true;
+    // A main-only handler is never served over a direct port: no direct call comes from main (1.4.2).
+    let direct = options?.direct === true && !mainOnly;
     if (direct && handleName.startsWith(XPC_RESERVED_PREFIX)) {
       // Same rule in every layer: registered, but not direct.
       console.error(`[xpcUtilityProcess] "${handleName}" is reserved and cannot be registered direct; registered without direct`);
@@ -105,31 +138,29 @@ class XpcUtilityProcess implements XpcUtilityProcessApi {
     }
     if (!this.port) {
       // Queue handler registration until port is initialized
-      this.pendingHandlers.push({ handleName, handler, direct });
+      this.pendingHandlers.push({ handleName, handler, direct, mainOnly });
       return;
     }
 
-    this.registerHandler(handleName, handler, direct);
+    this.registerHandler(handleName, handler, direct, mainOnly);
   }
 
-  private registerHandler(handleName: string, handler: XpcHandler, direct = false): void {
+  private registerHandler(handleName: string, handler: XpcHandler, direct = false, mainOnly = false): void {
     // Remove existing handler to prevent stacking
     if (this.handlers.has(handleName)) {
       this.handlers.delete(handleName);
     }
 
     this.handlers.set(handleName, handler);
+    if (mainOnly) this.mainOnly.add(handleName);
+    else this.mainOnly.delete(handleName);
     this.direct.serve(handleName, direct);
 
-    // Notify main process about this registration
-    this.port?.postMessage(
-      direct
-        ? { type: XPC_REGISTER, handleName, direct: true }
-        : {
-            type: XPC_REGISTER,
-            handleName,
-          }
-    );
+    // Notify main process about this registration. Optional fields only when set, so a plain handler sends what 1.3.1 sent.
+    const message: Record<string, unknown> = { type: XPC_REGISTER, handleName };
+    if (direct) message.direct = true;
+    if (mainOnly) message.mainOnly = true;
+    this.port?.postMessage(message);
   }
 
   /**
@@ -137,6 +168,7 @@ class XpcUtilityProcess implements XpcUtilityProcessApi {
    */
   removeHandle(handleName: string): void {
     this.handlers.delete(handleName);
+    this.mainOnly.delete(handleName);
     this.direct.serve(handleName, false);
   }
 
@@ -285,10 +317,13 @@ class XpcUtilityProcess implements XpcUtilityProcessApi {
       if (type === 'exec' && handleName) {
         const handler = this.handlers.get(handleName);
         let ret: any = null;
+        // 1.4.2: main says who asked (absent from an older main). A main-only handler does not run for anyone else.
+        const caller = callerFromMain(event.data.caller);
+        const refused = this.mainOnly.has(handleName) && caller !== undefined && caller.type !== 'main';
 
-        if (handler && payload) {
+        if (handler && payload && !refused) {
           try {
-            ret = await handler(payload as XpcPayload);
+            ret = await (caller ? callerStorage.run(caller, () => handler(payload as XpcPayload)) : handler(payload as XpcPayload));
           } catch (_e) {
             ret = null;
           }

@@ -158,7 +158,8 @@ export function createUtilityProcess(options: UtilityProcessOptions): XpcUtility
     if (type === XPC_REGISTER && handleName) {
       console.log(`[xpcMain] Utility process registered handler: ${handleName}`);
       // Register with xpcCenter so other processes can call this handler
-      xpcCenter.registerPortHandler(handleName, portId, message.direct === true);
+      // 1.4.2: refused (logged) when main or another live utility owns the name.
+      xpcCenter.registerPortHandler(handleName, portId, message.direct === true, message.mainOnly === true);
     }
 
     if (type === XPC_EXEC && payload) {
@@ -181,7 +182,8 @@ export function createUtilityProcess(options: UtilityProcessOptions): XpcUtility
 
     if (type === XPC_FINISH && payload) {
       // Forward finish to xpcCenter for tasks initiated by renderer processes
-      xpcCenter.handleUtilityFinish(payload);
+      // Only tasks forwarded to this utility (1.4.2).
+      xpcCenter.handleUtilityFinish(payload, portId);
     }
 
     if (type === XPC_SUBSCRIBE && handleName) {

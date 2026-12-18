@@ -1,4 +1,4 @@
-import { XpcHandleOptions, XpcPayload } from '../shared/xpc.type';
+import { XpcPayload, XpcUtilityHandleOptions } from '../shared/xpc.type';
 import { buildXpcChannel, getHandlerMethodNames } from '../shared/xpcHandler.type';
 import { xpcUtilityProcess } from './xpcUtilityProcess.helper';
 
@@ -12,6 +12,7 @@ import { xpcUtilityProcess } from './xpcUtilityProcess.helper';
  * 2. Marked with @xpcIgnore decorator
  *
  * `super({ direct: true })` (1.4.0): other processes reach these methods over direct ports after the first call.
+ * `super({ mainOnly: true })` (1.4.2): only the main process may call these methods; read the caller with getXpcCaller().
  *
  * Example:
  * ```ts
@@ -29,7 +30,7 @@ import { xpcUtilityProcess } from './xpcUtilityProcess.helper';
  * ```
  */
 export class XpcUtilityProcessHandler {
-  constructor(options?: XpcHandleOptions) {
+  constructor(options?: XpcUtilityHandleOptions) {
     const className = this.constructor.name;
     const methodNames = getHandlerMethodNames(Object.getPrototypeOf(this));
     for (const methodName of methodNames) {

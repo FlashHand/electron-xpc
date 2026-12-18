@@ -299,10 +299,13 @@ test('two processes calling each other for the first time at once get one port',
 
 // ── overwrite ──
 
-const overwriteWorld = async (t) => {
+// The old owner is a page: since 1.4.2 a utility-owned name cannot be taken over by another live utility or a page
+// (docs/issues/renderer-isolation.md #1), while a utility may still take a page's name (as may main and another page).
+const overwriteWorld = async (t, { ownerKind = 'page' } = {}) => {
   const world = open(t);
   const caller = world.createPage();
-  const oldOwner = world.createUtility({ name: 'Old' });
+  // A page that removes a handler keeps its registration and never answers (pre-existing, backlog B2): removeHandle tests use a utility.
+  const oldOwner = ownerKind === 'utility' ? world.createUtility({ name: 'Old' }) : world.createPage();
   const newOwner = world.createUtility({ name: 'New' });
   const runs = { old: 0, new: 0 };
   oldOwner.xpc.handle('n/x', async ({ params }) => {
@@ -376,7 +379,7 @@ test('the same owner registering again: direct keeps the route, non-direct withd
 });
 
 test('removeHandle on a direct owner: a direct call misses and resolves null through main, as in 1.3.1', async (t) => {
-  const { caller, oldOwner, runs } = await overwriteWorld(t);
+  const { caller, oldOwner, runs } = await overwriteWorld(t, { ownerKind: 'utility' });
   oldOwner.xpc.removeHandle('n/x');
   assert.equal(await within(caller.xpc.send('n/x', 9), T, 'removed'), null);
   assert.equal(runs.old, 2);
@@ -504,7 +507,8 @@ test('a stop that races the owner registering again does not leave the name unse
   const world = open(t);
   const owner = world.createPage();
   const caller = world.createUtility();
-  const other = world.createUtility();
+  // Another page (1.4.2: a page cannot take a name back from a utility, but pages still overwrite each other).
+  const other = world.createPage();
   owner.xpc.handle('n/x', async () => 'owner', { direct: true });
   await settle();
   await within(caller.xpc.send('n/x'), T, 'first');
@@ -523,7 +527,7 @@ test('a stop that races the owner registering again does not leave the name unse
 });
 
 test('removeHandle, then handle again on the same owner: callers go direct again', async (t) => {
-  const { world, caller, oldOwner } = await overwriteWorld(t);
+  const { world, caller, oldOwner } = await overwriteWorld(t, { ownerKind: 'utility' });
   oldOwner.xpc.removeHandle('n/x');
   assert.equal(await within(caller.xpc.send('n/x', 'gap'), T, 'removed'), null);
   assert.equal(caller.xpc.getStats().routes, 0, 'the miss dropped the route');

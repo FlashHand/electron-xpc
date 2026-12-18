@@ -12,6 +12,11 @@ export class XpcTask implements XpcPayload {
    * process exiting can settle the tasks that will never be answered.
    */
   targetPortId?: string;
+  /**
+   * webContents id of the renderer this task was forwarded to (1.4.2). A finish is accepted only from that renderer, so
+   * another page cannot settle the task with a forged result (docs/issues/renderer-isolation.md #3).
+   */
+  targetWebContentsId?: number;
 
   private semaphore: Semaphore;
 

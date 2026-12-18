@@ -1,6 +1,14 @@
 # Delivery plan
 
-## Current sprint — utility exit fix (`1.4.1`)
+## Current sprint — renderer isolation (`1.4.2`, not published)
+
+| Task | Scope | depends-on | Status |
+|---|---|---|---|
+| [xpc-014](tasks/xpc-014.md) | owners protected, utility caller + `mainOnly`, finish only from the target | xpc-013 | done (local; publish waits on Ral) |
+
+Issue: [../issues/renderer-isolation.md](../issues/renderer-isolation.md).
+
+## Previous sprint — utility exit fix (`1.4.1`)
 
 | Task | Scope | depends-on | Status |
 |---|---|---|---|

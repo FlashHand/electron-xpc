@@ -1,6 +1,6 @@
 # Issue — a renderer can take over a handler name that main owns
 
-状态：待定（未修复） · Severity P3 · Found 2026-10-18 (xpc-007 second review) · Affects `≤ 1.3.0`
+状态：已修复（xpc-014，`1.4.2`，见 [renderer-isolation.md](renderer-isolation.md) #1）· Severity P3 · Found 2026-10-18 (xpc-007 second review) · Affects `≤ 1.3.0`
 
 ## Defect
 

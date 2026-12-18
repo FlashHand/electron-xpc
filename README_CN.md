@@ -635,6 +635,15 @@ Preload A / Web A               主进程                  Preload B / Web B
 
 ---
 
+## 1.4.2 变更
+
+渲染进程隔离（尚未发布）。没有删除任何 API，没有新增必填选项；为 1.4.1 写的代码照常可用。
+
+- **名字归属受保护。** 主进程或仍存活的工具进程已注册的名字，渲染进程或其他工具进程不能再注册覆盖，会被拒绝并记日志。每个名字只在实际运行它的进程里注册：`xpcMain.handle` 持有的名字之后不能再移到渲染进程或工具进程。渲染进程之间互相覆盖、同一页面或工具进程重复注册、重启后的工具进程接管前一个进程的名字，均与以前一样。
+- **工具进程处理函数能看到调用方。** `import { getXpcCaller } from 'electron-xpc/utilityProcess'`，在处理函数入口读取：`{ type: 'main', via: 'main' }`、`{ type: 'renderer', via, webContentsId, processId?, frameId? }` 或 `{ type: 'utility', via, portId }`；调用之外或主进程低于 1.4.2 时为 `undefined`。
+- **`mainOnly`。** `xpcUtilityProcess.handle(name, fn, { mainOnly: true })` 或 `super({ mainOnly: true })`：只有主进程能调用；渲染进程或其他工具进程得到 `null`，处理函数不运行。不会走直连端口。
+- **只有目标进程能结束任务。** 转发给某个渲染进程或工具进程的任务，只接受该进程的完成消息。
+
 ## 1.4.1 变更
 
 工具进程自己退出（崩溃、`process.exit`）后，不会再把它死前发出的消息交给主进程执行：收到 `exit` 时主进程除了删掉它的路由，

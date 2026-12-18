@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.4.2 — 2026-12-18 (not published)
+
+Renderer isolation ([issue](docs/issues/renderer-isolation.md)):
+
+- A name main owns, or a live utility owns, can no longer be taken over by a renderer or by another utility: the
+  registration is refused and logged with `console.error`. Same-process re-registration, renderer over renderer, a utility
+  or main taking a renderer's name, and a restarted utility taking its exited predecessor's names work as before.
+- Utility handlers can see their caller: `getXpcCaller()` from `electron-xpc/utilityProcess` returns
+  `{ type: 'main' | 'renderer' | 'utility', via: 'main' | 'direct', … }`, or `undefined` outside a call or with an older main.
+- Opt-in `mainOnly: true` on `xpcUtilityProcess.handle` / `super({ mainOnly: true })`: only main may call the handler; anyone
+  else gets `null` and it does not run. A mainOnly handler is never served over a direct port.
+- A task is settled only by the process it was forwarded to: a forged `__xpc_finish__` from another renderer or utility is ignored.
+- No API removed, no required option. Wire: an optional `caller` on main's forwards to a utility, `mainOnly: true` on a
+  mainOnly registration; everything else as in 1.4.1.
+
 ## 1.4.1 — 2026-12-18
 
 - Fix: a utility process that exits on its own no longer gets its last messages run in main after the `exit` event.

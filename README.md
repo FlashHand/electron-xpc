@@ -660,6 +660,21 @@ Main Process (xpcMain)
 
 ---
 
+## Changes in 1.4.2
+
+Renderer isolation (not published yet). No API removed, no required option; code written for 1.4.1 keeps working.
+
+- **Owners are protected.** A renderer or another utility can no longer register a name main or a live utility owns; the
+  attempt is refused and logged. Register each name only in the process that runs it: a name `xpcMain.handle` owns cannot later
+  move to a renderer or utility. Renderer-over-renderer, re-registration by the same page or utility, and a restarted
+  utility taking its predecessor's names work as before.
+- **Utility handlers see their caller.** `import { getXpcCaller } from 'electron-xpc/utilityProcess'` — read it at handler entry:
+  `{ type: 'main', via: 'main' }`, `{ type: 'renderer', via, webContentsId, processId?, frameId? }` or
+  `{ type: 'utility', via, portId }`; `undefined` outside a call, or when main is older than 1.4.2.
+- **`mainOnly`.** `xpcUtilityProcess.handle(name, fn, { mainOnly: true })` or `super({ mainOnly: true })`: only main may call it;
+  a renderer or another utility gets `null` and the handler does not run. Never direct.
+- **Finishes come from the target only.** A task forwarded to a renderer or utility is settled only by that process.
+
 ## Changes in 1.4.1
 
 A utility process that exits on its own (crash, `process.exit`) no longer keeps delivering what it posted just before

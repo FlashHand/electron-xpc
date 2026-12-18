@@ -31,6 +31,8 @@ export interface XpcDirectHost {
   /** Detach it again. */
   unbindPort: (port: any) => void;
   generateId: () => string;
+  /** Runs a handler for a direct call from `peer` (1.4.2: the utility sets its caller context here). Default: call it. */
+  runHandler?: (handler: XpcHandler, payload: XpcPayload, peer: string) => Promise<any>;
   /** log prefix */
   tag: string;
 }
@@ -321,7 +323,7 @@ export class XpcDirectClient {
     const hasId = typeof data.id === 'string';
     const hasName = typeof data.handleName === 'string';
     if (hasId && hasName) {
-      void this.serveCall(port, data);
+      void this.serveCall(peer, port, data);
     } else if (hasId) {
       this.onFinish(peer, data);
     } else if (hasName) {
@@ -329,7 +331,7 @@ export class XpcDirectClient {
     }
   }
 
-  private async serveCall(port: any, data: { id: string; handleName: string; params?: any }): Promise<void> {
+  private async serveCall(peer: string, port: any, data: { id: string; handleName: string; params?: any }): Promise<void> {
     const handler = this.serving.has(data.handleName) ? this.host.getHandler(data.handleName) : undefined;
     if (!handler) {
       // Not ours (any more): run nothing; the caller re-sends through main.
@@ -338,7 +340,8 @@ export class XpcDirectClient {
     }
     let ret: any = null;
     try {
-      ret = await handler({ id: data.id, handleName: data.handleName, params: data.params });
+      const payload: XpcPayload = { id: data.id, handleName: data.handleName, params: data.params };
+      ret = await (this.host.runHandler ? this.host.runHandler(handler, payload, peer) : handler(payload));
     } catch (error) {
       console.error(`[${this.host.tag}] error in direct handler`, data.handleName, error);
       ret = null;

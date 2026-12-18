@@ -10,20 +10,43 @@ import { runWireScenario, kindOf } from './support/wireScenario.mjs';
 const golden = JSON.parse(readFileSync(new URL('./fixtures/wire-1.3.1.json', import.meta.url), 'utf8'));
 const DIRECT_KINDS = ['__xpc_port__', '__xpc_route__', '__xpc_peer_gone__'];
 
+/** main → utility forwards (`type: 'exec'`) carry an optional `caller` since 1.4.2; nothing else gained a field. */
+const isForwardToUtility = (link, entry) => /^main→U/.test(link) && entry.data?.type === 'exec';
+
 const withoutHello = (wire) => {
   const out = {};
   for (const [link, list] of Object.entries(wire)) {
-    const kept = list.filter((entry) => kindOf(entry) !== '__xpc_hello__');
+    const kept = list
+      .filter((entry) => kindOf(entry) !== '__xpc_hello__')
+      .map((entry) => {
+        if (!isForwardToUtility(link, entry) || !('caller' in entry.data)) return entry;
+        const { caller: _caller, ...data } = entry.data;
+        return { ...entry, data };
+      });
     if (kept.length > 0) out[link] = kept;
   }
   return out;
 };
 
+/** Every forward to a utility carries exactly one well-formed `caller` (1.4.2). */
+const assertCallerField = (wire) => {
+  let forwards = 0;
+  for (const [link, list] of Object.entries(wire)) {
+    for (const entry of list) {
+      if (!isForwardToUtility(link, entry)) continue;
+      forwards++;
+      assert.ok(['main', 'renderer', 'utility'].includes(entry.data.caller?.type), `${link} exec without a caller`);
+    }
+  }
+  assert.ok(forwards > 0, 'the scenario forwards calls to utilities');
+};
+
 const kinds = (wire) => new Set(Object.values(wire).flatMap((list) => list.map(kindOf)));
 
-test('1.4.0 without direct: every message, return value and receipt equals 1.3.1; hello is the only addition', async () => {
+test('without direct: every message, return value and receipt equals 1.3.1; additions are hello and caller on forwards to a utility', async () => {
   const now = await runWireScenario();
   assert.deepEqual(withoutHello(now.wire), golden.wire);
+  assertCallerField(now.wire);
   assert.deepEqual(now.rets, golden.rets);
   assert.deepEqual(now.got, golden.got);
   const added = [...kinds(now.wire)].filter((kind) => !kinds(golden.wire).has(kind));

@@ -77,6 +77,8 @@ class XpcCenter {
   private subscribers = new Map<string, SubscriberEntry[]>();
   /** main-process subscriber callbacks: handleName → callback */
   private mainSubscriberCallbacks = new Map<string, (payload: XpcPayload) => void>();
+  /** handleName → portId of the utility that registered it `mainOnly` (1.4.2): only main may call it. */
+  private mainOnlyNames = new Map<string, string>();
 
   // ── direct ports (1.4.0). Peer keys: `r:<webContentsId>#<session>` and `u:<portId>`. ──
   private directEnabled = true;
@@ -124,6 +126,7 @@ class XpcCenter {
    */
   registerMainHandler(handleName: string): void {
     this.registry.set(handleName, { type: 'main', id: 0 });
+    this.mainOnlyNames.delete(handleName);
     // Main handlers never go direct; taking a name over withdraws the old owner's routes.
     this.claim(handleName, null, false);
   }
@@ -160,10 +163,21 @@ class XpcCenter {
    * @param portId - The port_id returned by registerPort()
    * @param direct - the registration asked for direct ports (1.4.0)
    */
-  registerPortHandler(handleName: string, portId: string, direct = false): void {
+  registerPortHandler(handleName: string, portId: string, direct = false, mainOnly = false): boolean {
+    // 1.4.2: a name main owns, or a name another live utility owns, is not taken over (docs/issues/renderer-isolation.md #1).
+    // The same utility registering again keeps working; a utility that exited has had its names removed already.
+    const existing = this.registry.get(handleName);
+    if (existing != null && (existing.type === 'main' || (existing.type === 'port' && existing.id !== portId && this.port2Map.has(existing.id as string)))) {
+      console.error(`[xpcCenter] refused: utility ${portId} tried to register "${handleName}", which ${existing.type === 'main' ? 'main' : `utility ${existing.id}`} owns`);
+      return false;
+    }
     this.registry.set(handleName, { type: 'port', id: portId });
+    if (mainOnly) this.mainOnlyNames.set(handleName, portId);
+    else this.mainOnlyNames.delete(handleName);
     const key = this.utilityPeers.has(portId) ? utilityKey(portId) : null;
-    this.claim(handleName, key, direct && key !== null);
+    // A main-only handler is never reached over a direct port: no direct call comes from main.
+    this.claim(handleName, key, direct && !mainOnly && key !== null);
+    return true;
   }
 
   /** A utility process said hello: it supports direct ports. Called by createUtilityProcess() only. */
@@ -200,6 +214,9 @@ class XpcCenter {
         this.registry.delete(handleName);
       }
     }
+    for (const [handleName, owner] of [...this.mainOnlyNames.entries()]) {
+      if (owner === portId) this.mainOnlyNames.delete(handleName);
+    }
 
     for (const [handleName, list] of [...this.subscribers.entries()]) {
       const kept = list.filter(sub => !(sub.type === 'port' && sub.id === portId));
@@ -228,9 +245,10 @@ class XpcCenter {
    * Handle finish message from utility process.
    * Called by xpcMain when utility process sends XPC_FINISH.
    */
-  handleUtilityFinish(payload: XpcPayload): void {
+  handleUtilityFinish(payload: XpcPayload, portId?: string): void {
     const task = this.pendingTasks.get(payload.id);
-    if (task) {
+    // 1.4.2: only the utility the task was forwarded to may settle it (createUtilityProcess always passes its portId).
+    if (task && (portId === undefined || task.targetPortId === portId)) {
       task.ret = payload.ret ?? null;
       task.unblock();
     }
@@ -288,6 +306,10 @@ class XpcCenter {
       if (!port2) {
         return null;
       }
+      // 1.4.2: a handler its utility registered `mainOnly` answers main only; anyone else gets null and it does not run.
+      if (caller.type !== 'main' && this.mainOnlyNames.get(handleName) === entry.id) {
+        return null;
+      }
 
       // Direct owner: hand the caller a port and a route before this call's result, so its next call can go direct.
       this.offerRoute(caller, handleName, entry);
@@ -298,10 +320,12 @@ class XpcCenter {
       this.pendingTasks.set(task.id, task);
 
       // Forward to utility process via MessagePort
+      // `caller` (1.4.2, optional): the utility's getXpcCaller() reads it; older utilities ignore the field.
       port2.postMessage({
         type: 'exec',
         handleName,
         payload,
+        caller: wireCaller(caller),
       });
 
       // Block until __xpc_finish__ unblocks
@@ -321,6 +345,7 @@ class XpcCenter {
 
     // Create semaphore-blocked task
     const task = new XpcTask(payload);
+    task.targetWebContentsId = entry.id as number;
 
     this.pendingTasks.set(task.id, task);
 
@@ -428,6 +453,12 @@ class XpcCenter {
     // Renderer registers a handleName (overwrites previous registration for the same handleName)
     ipcMain.on(XPC_REGISTER, (event, payload: { handleName: string; direct?: boolean }) => {
       const existing = this.registry.get(payload.handleName);
+      // 1.4.2: a renderer cannot take over a name main or a utility owns (docs/issues/renderer-isolation.md #1).
+      // Between renderers the last registration still wins, as before: windows are recreated with new ids.
+      if (existing != null && (existing.type === 'main' || existing.type === 'port')) {
+        console.error(`[xpcCenter] refused: renderer ${event.sender.id} tried to register "${payload.handleName}", which ${existing.type === 'main' ? 'main' : `utility ${existing.id}`} owns`);
+        return;
+      }
       if (existing != null && !(existing.type === 'renderer' && existing.id === event.sender.id)) {
         console.log(`[xpcCenter] handler "${payload.handleName}" overwritten: ${existing.type}:${existing.id} → renderer:${event.sender.id}`);
       }
@@ -443,9 +474,10 @@ class XpcCenter {
     });
 
     // Target renderer finished execution, unblock pending task
-    ipcMain.on(XPC_FINISH, (_event, payload: XpcPayload) => {
-      const task = this.pendingTasks.get(payload.id);
-      if (task) {
+    ipcMain.on(XPC_FINISH, (event, payload: XpcPayload) => {
+      const task = this.pendingTasks.get(payload?.id);
+      // 1.4.2: only the renderer the task was forwarded to may settle it (docs/issues/renderer-isolation.md #3).
+      if (task && task.targetWebContentsId !== undefined && task.targetWebContentsId === event.sender?.id) {
         task.ret = payload.ret ?? null;
         task.unblock();
       }
@@ -728,6 +760,21 @@ class XpcCenter {
 }
 
 const utilityKey = (portId: string): string => `u:${portId}`;
+
+/** The caller as a utility process receives it with a forwarded call (1.4.2): ids only, no live objects. */
+const wireCaller = (caller: XpcCaller): Record<string, unknown> => {
+  if (caller.type === 'utility') return { type: 'utility', portId: caller.portId };
+  if (caller.type === 'renderer') {
+    let webContentsId: number | undefined;
+    try {
+      webContentsId = caller.webContents.id;
+    } catch {
+      webContentsId = undefined;
+    }
+    return { type: 'renderer', webContentsId, processId: caller.processId, frameId: caller.frameId };
+  }
+  return { type: 'main' };
+};
 
 const rendererIdOf = (key: string): number | undefined => {
   if (!key.startsWith('r:')) return undefined;
